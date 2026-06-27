@@ -99,9 +99,10 @@ def _attach_spec() -> BackendSpec:
 def backend_specs() -> list[BackendSpec]:
     """All contract specs available to register. Phases append to this list."""
     specs: list[BackendSpec] = []
-    # Phase 1 wired the chromium launch engine. Phase 3 appends firefox + webkit (same code
-    # path), Phase 4 stealth, Phase 5 Safari.
-    specs.append(_launch_spec("chromium"))
+    # Phase 1 wired chromium; Phase 3 adds firefox + webkit over the same launch code path.
+    # Phase 4 will add stealth, Phase 5 Safari.
+    for engine in ("chromium", "firefox", "webkit"):
+        specs.append(_launch_spec(engine))
     # Phase 2: attach to a real Chromium session over CDP.
     specs.append(_attach_spec())
     return specs
