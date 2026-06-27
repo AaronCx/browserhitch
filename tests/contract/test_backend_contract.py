@@ -19,6 +19,7 @@ import pytest
 import pytest_asyncio
 
 from browserhitch.backends.base import Backend
+from browserhitch.backends.factory import create_backend
 from browserhitch.capabilities import UnsupportedCapability, assert_capabilities
 from browserhitch.models import Snapshot
 
@@ -50,10 +51,14 @@ def spec(request: pytest.FixtureRequest) -> Iterator[BackendSpec]:
 
 
 @pytest_asyncio.fixture
-async def started(spec: BackendSpec) -> AsyncIterator[Started]:
-    backend = spec.make_backend()
+async def started(spec: BackendSpec, cdp_endpoint: str | None) -> AsyncIterator[Started]:
+    cdp_url = cdp_endpoint if spec.needs_cdp else None
+    if spec.needs_cdp and not cdp_url:
+        pytest.skip(f"{spec.id}: no CDP endpoint available")
+    profile = spec.make_profile(cdp_url)
+    backend = create_backend(profile)
     try:
-        await backend.start(spec.make_profile())
+        await backend.start(profile)
     except Exception as exc:  # pragma: no cover - environment dependent
         await backend.stop()
         pytest.skip(f"{spec.id}: cannot start backend: {exc}")
