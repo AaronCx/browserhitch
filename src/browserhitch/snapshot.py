@@ -1,0 +1,240 @@
+"""Accessibility-tree snapshots with stable, agent-facing refs.
+
+The snapshot is the core observation contract. The agent reads a token-lean text tree where
+every actionable element carries a ref (``@e1``, ``@e2`` …) and then acts on those refs — it
+never sends raw CSS/XPath. The cardinal property (contract test #2) is **ref stability**: on
+an unchanged page, the same ref resolves to the same element across consecutive snapshots.
+
+How stability is achieved without depending on unstable Playwright internals: a single injected
+JS function walks the live DOM in document order, applies a fixed "interesting element" filter,
+and assigns ``e1, e2, …`` in that deterministic order, tagging each element with a
+``data-bh-ref`` attribute. Because the traversal and filter are identical every call, an
+unchanged DOM yields identical refs; and because elements are tagged, resolving a ref later is a
+robust attribute selector (``[data-bh-ref="e1"]``) rather than a positional guess.
+
+This module holds the injected script plus the *pure* Python helpers (ref normalization, node →
+Snapshot building, text rendering) so they are unit-testable without launching a browser.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from browserhitch.models import Snapshot, SnapshotNode
+
+_REF_RE = re.compile(r"^e\d+$")
+
+# Roles we treat as directly actionable by the agent.
+INTERACTIVE_ROLES = frozenset(
+    {
+        "link",
+        "button",
+        "textbox",
+        "searchbox",
+        "checkbox",
+        "radio",
+        "combobox",
+        "listbox",
+        "option",
+        "slider",
+        "spinbutton",
+        "menuitem",
+        "menuitemcheckbox",
+        "menuitemradio",
+        "tab",
+        "switch",
+    }
+)
+
+# The injected snapshot function. Returns a flat, document-ordered list of node descriptors and
+# tags each described element with data-bh-ref so refs can be resolved as attribute selectors.
+# Self-contained and engine-agnostic (chromium/firefox/webkit/camoufox all run it identically).
+SNAPSHOT_JS = r"""
+() => {
+  const ROLE_BY_TAG = {
+    A: 'link', BUTTON: 'button', SELECT: 'combobox', TEXTAREA: 'textbox',
+    H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading',
+    NAV: 'navigation', MAIN: 'main', HEADER: 'banner', FOOTER: 'contentinfo', FORM: 'form',
+    UL: 'list', OL: 'list', LI: 'listitem', IMG: 'img', LABEL: 'label', P: 'paragraph',
+    TABLE: 'table', SECTION: 'region', ARTICLE: 'article', SUMMARY: 'button', OPTION: 'option',
+  };
+  const INPUT_ROLE = (t) => {
+    t = (t || 'text').toLowerCase();
+    if (t === 'checkbox') return 'checkbox';
+    if (t === 'radio') return 'radio';
+    if (t === 'button' || t === 'submit' || t === 'reset') return 'button';
+    if (t === 'range') return 'slider';
+    if (t === 'search') return 'searchbox';
+    if (t === 'hidden') return null;
+    if (t === 'number') return 'spinbutton';
+    return 'textbox';
+  };
+  const collapse = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const visible = (el) => {
+    const s = window.getComputedStyle(el);
+    if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
+    if (el.hasAttribute('hidden')) return false;
+    if (el.getAttribute('aria-hidden') === 'true') return false;
+    return true;
+  };
+  const roleOf = (el) => {
+    const explicit = el.getAttribute('role');
+    if (explicit) return collapse(explicit).split(' ')[0];
+    if (el.tagName === 'INPUT') return INPUT_ROLE(el.getAttribute('type'));
+    return ROLE_BY_TAG[el.tagName] || null;
+  };
+  const nameOf = (el) => {
+    const al = el.getAttribute('aria-label');
+    if (al && collapse(al)) return collapse(al);
+    const lb = el.getAttribute('aria-labelledby');
+    if (lb) {
+      const txt = lb.split(/\s+/).map((id) => {
+        const e = document.getElementById(id);
+        return e ? e.innerText : '';
+      }).join(' ');
+      if (collapse(txt)) return collapse(txt);
+    }
+    if (el.id) {
+      const escaped = window.CSS ? CSS.escape(el.id) : el.id;
+      const lab = document.querySelector('label[for="' + escaped + '"]');
+      if (lab && collapse(lab.innerText)) return collapse(lab.innerText);
+    }
+    const wrap = el.closest && el.closest('label');
+    if (wrap && collapse(wrap.innerText)) return collapse(wrap.innerText);
+    for (const attr of ['placeholder', 'alt', 'title', 'value']) {
+      const v = el.getAttribute(attr);
+      if (v && collapse(v)) return collapse(v);
+    }
+    const TEXT_TAGS = [
+      'BUTTON', 'A', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LABEL', 'LI', 'P', 'SUMMARY', 'OPTION',
+    ];
+    if (TEXT_TAGS.includes(el.tagName)) {
+      const t = collapse(el.innerText);
+      if (t) return t.slice(0, 200);
+    }
+    return '';
+  };
+  const valueOf = (el) => {
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
+      return el.value || '';
+    }
+    return null;
+  };
+  const depthOf = (el) => {
+    let d = 0, p = el;
+    while (p && p !== document.body) { p = p.parentElement; d += 1; }
+    return Math.min(d, 20);
+  };
+  const interactiveRoles = new Set([
+    'link', 'button', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'listbox',
+    'option', 'slider', 'spinbutton', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
+    'tab', 'switch',
+  ]);
+
+  document.querySelectorAll('[data-bh-ref]').forEach((e) => e.removeAttribute('data-bh-ref'));
+  const out = [];
+  let n = 0;
+  if (!document.body) return out;
+  const all = [document.body, ...document.body.querySelectorAll('*')];
+  for (const el of all) {
+    const r = roleOf(el);
+    if (!r) continue;
+    if (r === 'label') continue;  // labels only name their inputs; skip the redundant node
+    if (!visible(el)) continue;
+    const name = nameOf(el);
+    const interactive = interactiveRoles.has(r);
+    if (!interactive && !name && r !== 'heading') continue;
+    n += 1;
+    const ref = 'e' + n;
+    el.setAttribute('data-bh-ref', ref);
+    const isCheck = el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio');
+    out.push({
+      ref,
+      role: r,
+      name,
+      value: valueOf(el),
+      depth: depthOf(el),
+      disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+      checked: isCheck ? !!el.checked : null,
+    });
+    if (n >= 2000) break;
+  }
+  return out;
+}
+"""
+
+
+def normalize_ref(ref: str) -> str:
+    """Validate and canonicalize an agent-supplied ref to its ``eN`` data-attribute form.
+
+    Accepts ``"@e1"`` or ``"e1"``. Raises ``ValueError`` on anything else — this is also the
+    guard against injection through the ref selector (only ``e\\d+`` is ever interpolated).
+    """
+    if not isinstance(ref, str):
+        raise ValueError(f"ref must be a string, got {type(ref).__name__}")
+    cleaned = ref.strip()
+    if cleaned.startswith("@"):
+        cleaned = cleaned[1:]
+    if not _REF_RE.match(cleaned):
+        raise ValueError(
+            f"invalid ref {ref!r}; expected a snapshot ref like '@e1' (use refs from snapshot())"
+        )
+    return cleaned
+
+
+def ref_selector(ref: str) -> str:
+    """CSS selector that resolves a normalized/raw ref to its tagged element."""
+    return f'[data-bh-ref="{normalize_ref(ref)}"]'
+
+
+def _display_ref(raw: str) -> str:
+    """Agent-facing form of a JS-returned ref id (``e1`` → ``@e1``)."""
+    return raw if raw.startswith("@") else f"@{raw}"
+
+
+def build_snapshot(
+    url: str,
+    title: str,
+    raw_nodes: list[dict[str, Any]],
+    max_chars: int,
+) -> Snapshot:
+    """Build a :class:`Snapshot` from the JS node descriptors plus a rendered text tree."""
+    nodes = tuple(
+        SnapshotNode(
+            ref=_display_ref(str(node["ref"])),
+            role=str(node.get("role", "")),
+            name=str(node.get("name", "") or ""),
+            value=(None if node.get("value") is None else str(node.get("value"))),
+            depth=int(node.get("depth", 0) or 0),
+            disabled=bool(node.get("disabled", False)),
+            checked=node.get("checked"),
+        )
+        for node in raw_nodes
+    )
+    full_text = render_nodes_text(nodes)
+    truncated = len(full_text) > max_chars
+    text = full_text[:max_chars] if truncated else full_text
+    return Snapshot(url=url, title=title, nodes=nodes, text=text, truncated=truncated)
+
+
+def render_nodes_text(nodes: tuple[SnapshotNode, ...]) -> str:
+    """Render nodes as an indented, token-lean tree the agent reads."""
+    lines: list[str] = []
+    base = min((n.depth for n in nodes), default=0)
+    for node in nodes:
+        indent = "  " * max(0, node.depth - base)
+        parts = [f"{node.role}"]
+        if node.name:
+            parts.append(f'"{node.name}"')
+        if node.value:
+            parts.append(f"value={node.value!r}")
+        flags = []
+        if node.disabled:
+            flags.append("disabled")
+        if node.checked is not None:
+            flags.append("checked" if node.checked else "unchecked")
+        if flags:
+            parts.append(f"[{', '.join(flags)}]")
+        lines.append(f"{indent}- {' '.join(parts)} {node.ref}")
+    return "\n".join(lines)
