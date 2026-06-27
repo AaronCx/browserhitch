@@ -1,0 +1,52 @@
+---
+name: browserhitch
+description: Drive a browser through the browserhitch MCP server — fresh launches, your real logged-in Chromium (act-as-me), stealth identities, or Safari — behind one ref-based snapshot contract. Use when a task needs to read or act on a web page, especially one that needs your logged-in session.
+---
+
+# browserhitch
+
+browserhitch bridges you to a browser through one stable, ref-based contract that behaves
+identically across every backend. You observe with `snapshot`, then act on the refs it returns.
+
+## The loop
+
+1. **`use_profile(name)`** — select and start a browser profile. The result includes its
+   `capabilities`. Pass `require=["real_session"]` (etc.) to assert what you need up front.
+2. **`snapshot()`** — get an accessibility tree where each actionable element has a ref (`@e1`,
+   `@e2` …) plus its role, name, and value. Read this, don't screenshot by default.
+3. **Act on refs** — `click(ref)`, `fill(ref, text)`, `type(ref, text)`, `select(ref, value)`,
+   `press(keys)`. Never pass CSS/XPath; only refs from the latest snapshot.
+4. **`snapshot()` again** to observe the result. Refs are re-issued each snapshot and **go stale
+   after a navigation** — always re-snapshot after `goto`/`click`-that-navigates/`back`.
+
+Other tools: `goto`, `back`, `forward`, `reload`, `read_text`, `page_info`, `tabs`, `new_tab`,
+`switch_tab`, `close_tab`, `capabilities`, `list_profiles`.
+
+## Capability rules (read these — they prevent bad decisions)
+
+- **If the task needs a logged-in session, use a `chromium_attach` profile. No other backend has
+  the user's cookies.** `playwright_launch`, `stealth`, and `safari` are always *fresh* sessions.
+- **Safari profiles are always fresh sessions** — safaridriver cannot attach to the user's real
+  Safari, by Apple's design.
+- The bridge **never silently degrades**. If you request something a backend can't truthfully do,
+  you get `{"error": "unsupported_capability", "capability": ..., "hint": ...}`. Read the hint and
+  switch profiles rather than working around it.
+- A few capabilities to expect in `capabilities()`: `real_session` (true only for
+  `chromium_attach`), `stealth`, `js_eval`, `annotated_screenshots` (chromium only), and
+  `history_nav` (false for the Camoufox stealth engine — use `goto` instead of `back`/`forward`).
+
+## Picking a profile
+
+- Need the user signed in (their accounts, their cookies)? → a `chromium_attach` profile. The user
+  must have launched the browser with a remote-debugging port; if `use_profile` reports the endpoint
+  unreachable, tell them the `launch_hint`.
+- Just need to read/act on a public page? → a `playwright_launch` profile (e.g. `scratch`).
+- Need a fresh, non-attributable fingerprinted identity? → a `stealth` profile.
+
+Run `list_profiles()` to see what's configured and each profile's capabilities.
+
+## CLI (for local testing without MCP)
+
+`browserhitch profiles list`, `browserhitch open --profile <p> <url>`,
+`browserhitch snapshot --profile <p> <url>`, and `browserhitch run --profile <p> <script>` drive
+the same operations from a shell.
