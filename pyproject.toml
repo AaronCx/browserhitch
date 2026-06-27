@@ -30,6 +30,11 @@ browserhitch-mcp = "browserhitch.mcp_server:main"
 Homepage = "https://github.com/AaronCx/browserhitch"
 Repository = "https://github.com/AaronCx/browserhitch"
 
+[project.optional-dependencies]
+stealth = [
+    "camoufox>=0.4",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
