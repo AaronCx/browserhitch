@@ -46,8 +46,9 @@ class Profile:
     headless: bool | str = True
     fingerprint_os: str | None = None
     fingerprint_seed: int | None = None
-    # Honesty override knob: must never be True except for chromium_attach. The loader
-    # enforces this; it is surfaced here only so capabilities() can read an explicit value.
+    # Optional config value, validated by the loader (rejected as True on any non-attach
+    # backend). It does NOT drive capabilities() — real_session is determined by backend type —
+    # so its only job is to let the loader catch a dishonest config at load time.
     real_session_override: bool | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 

@@ -255,6 +255,14 @@ async def _dispatch(backend: Backend, line: str):
             return await backend.switch_tab(rest[0])
         case "close-tab" | "closetab":
             return await backend.close_tab(rest[0])
+        case "eval-js" | "evaljs":
+            return await backend.eval_js(" ".join(rest))
+        case "screenshot":
+            png = await backend.screenshot()
+            path = rest[0] if rest else "screenshot.png"
+            with open(path, "wb") as fh:
+                fh.write(png)
+            return f"wrote {len(png)} bytes to {path}"
         case "capabilities":
             return capabilities_as_dict(backend.capabilities())
         case _:

@@ -97,6 +97,21 @@ def test_playwright_launch_requires_valid_engine(make_config: Callable[[str], Pa
         load_config(path)
 
 
+def test_persistent_requires_user_data_dir(make_config: Callable[[str], Path]) -> None:
+    path = make_config(
+        """
+        [defaults]
+        profile = "a"
+        [profiles.a]
+        backend = "playwright_launch"
+        engine = "chromium"
+        persistent = true
+        """
+    )
+    with pytest.raises(ProfileError, match="persistent = true requires 'user_data_dir'"):
+        load_config(path)
+
+
 def test_stealth_requires_engine(make_config: Callable[[str], Path]) -> None:
     path = make_config(
         """
