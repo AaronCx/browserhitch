@@ -25,6 +25,9 @@ class Capabilities:
     js_eval: bool  # may be False/limited in stealth mode
     cross_engine: str  # "chromium" | "firefox" | "webkit" | "camoufox" | "safari"
     concurrent_sessions: int  # 1 for Safari, N otherwise
+    # back/forward session-history navigation. False for Camoufox, whose patched Firefox does
+    # not expose it — so back()/forward() refuse loudly instead of silently staying put.
+    history_nav: bool = True
 
     def check_consistency(self) -> None:
         """Assert internal invariants. Raises ``ValueError`` on a dishonest record.
@@ -86,6 +89,7 @@ CAPABILITY_HINTS: dict[str, str] = {
     "annotated_screenshots": "use a chromium engine (CDP) for annotated screenshots",
     "js_eval": "this backend does not expose JS evaluation",
     "headless": "this backend requires a visible window (no headless mode)",
+    "history_nav": "this backend cannot navigate session history; re-issue goto() with the URL",
 }
 
 
@@ -120,7 +124,8 @@ def capabilities_for_profile(profile: Profile) -> Capabilities:
         )
     elif backend is BackendType.STEALTH:
         # invisible_playwright is Firefox-based; Camoufox is a patched Firefox/Juggler build.
-        cross = "camoufox" if (profile.engine or "camoufox") == "camoufox" else "firefox"
+        is_camoufox = (profile.engine or "camoufox") == "camoufox"
+        cross = "camoufox" if is_camoufox else "firefox"
         caps = Capabilities(
             real_session=False,
             stealth=True,
@@ -129,6 +134,8 @@ def capabilities_for_profile(profile: Profile) -> Capabilities:
             js_eval=True,
             cross_engine=cross,
             concurrent_sessions=_STEALTH_CONCURRENCY,
+            # Camoufox's patched Firefox does not expose session-history navigation.
+            history_nav=not is_camoufox,
         )
     elif backend is BackendType.SAFARI:
         caps = Capabilities(
