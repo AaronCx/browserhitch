@@ -1,0 +1,55 @@
+[project]
+name = "browserhitch"
+version = "0.1.0"
+description = "Local-first browser capability bridge for AI agents (MCP + CLI). Zero LLM calls."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+authors = [{ name = "Aaron Character" }]
+keywords = ["mcp", "playwright", "browser", "automation", "agent", "claude-code"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Testing",
+]
+# Phase 0 has no runtime dependencies beyond the standard library (tomllib ships in 3.12).
+# Driver/MCP/stealth dependencies are added in their respective phases.
+dependencies = []
+
+[project.scripts]
+browserhitch = "browserhitch.cli:main"
+browserhitch-mcp = "browserhitch.mcp_server:main"
+
+[project.urls]
+Homepage = "https://github.com/AaronCx/browserhitch"
+Repository = "https://github.com/AaronCx/browserhitch"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/browserhitch"]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.6",
+    "pytest>=8",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "W", "C4", "SIM"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["browserhitch"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
