@@ -12,6 +12,7 @@ Highest-priority tests (they catch the dangerous bugs):
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 
@@ -50,6 +51,21 @@ def spec(request: pytest.FixtureRequest) -> Iterator[BackendSpec]:
     yield spec
 
 
+# Substrings that mark a *missing precondition* (legit skip) rather than a code regression
+# (which must FAIL). skip_reason() already gates known-unavailable backends; this only covers
+# environment gaps it can't cheaply detect (e.g. camoufox installed but not fetched).
+_ENV_NOT_READY = (
+    "not installed",
+    "camoufox fetch",
+    "Allow Remote Automation",
+    "safaridriver",
+    "requires macOS",
+    "Executable doesn't exist",
+    "playwright install",
+    "download",
+)
+
+
 @pytest_asyncio.fixture
 async def started(spec: BackendSpec, cdp_endpoint: str | None) -> AsyncIterator[Started]:
     cdp_url = cdp_endpoint if spec.needs_cdp else None
@@ -59,9 +75,12 @@ async def started(spec: BackendSpec, cdp_endpoint: str | None) -> AsyncIterator[
     backend = create_backend(profile)
     try:
         await backend.start(profile)
-    except Exception as exc:  # pragma: no cover - environment dependent
+    except Exception as exc:
         await backend.stop()
-        pytest.skip(f"{spec.id}: cannot start backend: {exc}")
+        # An available backend that fails to start is a real regression — fail, don't hide it.
+        if any(p in str(exc) for p in _ENV_NOT_READY):
+            pytest.skip(f"{spec.id}: environment not ready: {exc}")
+        raise
     try:
         yield Started(backend=backend, spec=spec)
     finally:
@@ -191,6 +210,29 @@ async def test_tabs_roundtrip(app: tuple[Started, str]) -> None:
     assert remaining[0].tab_id == first_id
 
 
+# ---- listing tabs must not flip the active tab (site-opened popup adoption) ---------------
+@pytest.mark.asyncio
+async def test_listing_tabs_preserves_active(app: tuple[Started, str]) -> None:
+    started, base = app
+    be = started.backend
+    active_before = next(t.tab_id for t in await be.tabs() if t.active)
+
+    # The page opens a popup the backend wasn't tracking; merely listing tabs must adopt it
+    # WITHOUT redirecting the active tab (else subsequent ops/refs would target the popup).
+    await be.eval_js(f"() => window.open('{base}/page2.html', '_blank')")
+    saw_popup = False
+    for _ in range(15):
+        if len(await be.tabs()) >= 2:
+            saw_popup = True
+            break
+        await asyncio.sleep(0.1)
+
+    active_after = next(t.tab_id for t in await be.tabs() if t.active)
+    assert active_after == active_before
+    if not saw_popup:
+        pytest.skip("popup not surfaced by this engine; active-preservation still held")
+
+
 # ---- #7 capabilities internally consistent -----------------------------------------------
 @pytest.mark.asyncio
 async def test_capabilities_consistent(started: Started) -> None:
@@ -202,6 +244,35 @@ async def test_capabilities_consistent(started: Started) -> None:
     # The cardinal invariant: only the chromium attach backend may claim a real session.
     if caps.real_session:
         assert started.backend.name == "chromium_attach"
+
+
+# ---- optional ops exercised + operation-level honesty ------------------------------------
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+@pytest.mark.asyncio
+async def test_reload_and_optional_ops(app: tuple[Started, str]) -> None:
+    started, _ = app
+    be = started.backend
+    caps = be.capabilities()
+
+    before = (await be.page_info()).url
+    assert (await be.reload()).url == before
+
+    await be.press("Escape")  # must not raise
+
+    if caps.js_eval:
+        assert await be.eval_js("() => 1 + 1") == 2
+
+    assert (await be.screenshot())[:8] == _PNG_MAGIC
+
+    # Operation-level no-silent-degradation: an annotated screenshot is refused unless capable.
+    if caps.annotated_screenshots:
+        assert (await be.screenshot(annotated=True))[:8] == _PNG_MAGIC
+    else:
+        with pytest.raises(UnsupportedCapability) as excinfo:
+            await be.screenshot(annotated=True)
+        assert excinfo.value.to_error()["capability"] == "annotated_screenshots"
 
 
 # ---- #8 no silent degradation (HIGHEST PRIORITY) -----------------------------------------
