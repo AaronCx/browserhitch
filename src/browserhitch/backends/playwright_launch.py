@@ -119,14 +119,30 @@ class PlaywrightLaunchBackend(Backend):
         return await self.page_info()
 
     async def back(self) -> PageInfo:
-        page = self._page()
-        await page.go_back(wait_until="commit")
-        await self._settle(page)
-        return await self.page_info()
+        return await self._go_history(back=True)
 
     async def forward(self) -> PageInfo:
+        return await self._go_history(back=False)
+
+    async def _go_history(self, *, back: bool) -> PageInfo:
+        """Go back/forward robustly across engines.
+
+        Uses wait_until="commit" so a back-forward-cache restore never hangs us, then waits for
+        the location to actually change — some engines (notably Camoufox's Firefox) resolve
+        go_back before the URL updates. The wait returns immediately once the URL has changed.
+        """
+        self._require(
+            self.capabilities().history_nav,
+            "history_nav",
+            "this backend cannot navigate session history; re-issue goto() with the URL",
+        )
         page = self._page()
-        await page.go_forward(wait_until="commit")
+        before = page.url
+        navigate = page.go_back if back else page.go_forward
+        with contextlib.suppress(Exception):
+            await navigate(wait_until="commit")
+        with contextlib.suppress(Exception):
+            await page.wait_for_function("(u) => location.href !== u", arg=before, timeout=3000)
         await self._settle(page)
         return await self.page_info()
 

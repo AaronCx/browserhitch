@@ -9,6 +9,7 @@ from __future__ import annotations
 from browserhitch.backends.base import Backend
 from browserhitch.backends.chromium_attach import ChromiumAttachBackend
 from browserhitch.backends.playwright_launch import PlaywrightLaunchBackend
+from browserhitch.backends.stealth import StealthBackend
 from browserhitch.models import BackendType, Profile
 
 DEFAULT_SNAPSHOT_MAX_CHARS = 8000
@@ -22,6 +23,8 @@ def create_backend(
         return PlaywrightLaunchBackend(snapshot_max_chars=snapshot_max_chars)
     if profile.backend is BackendType.CHROMIUM_ATTACH:
         return ChromiumAttachBackend(snapshot_max_chars=snapshot_max_chars)
+    if profile.backend is BackendType.STEALTH:
+        return StealthBackend(snapshot_max_chars=snapshot_max_chars)
     raise NotImplementedError(
         f"backend {profile.backend.value!r} (profile {profile.name!r}) is not wired yet; "
         f"it lands in a later build phase"

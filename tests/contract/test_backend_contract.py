@@ -89,6 +89,15 @@ async def test_navigation_history(app: tuple[Started, str]) -> None:
     be = started.backend
     await be.goto(f"{base}/page2.html")
     assert (await be.page_info()).url.endswith("page2.html")
+
+    if not be.capabilities().history_nav:
+        # A backend that cannot navigate history must refuse loudly, never silently no-op
+        # (Camoufox's patched Firefox is the case in point).
+        with pytest.raises(UnsupportedCapability) as excinfo:
+            await be.back()
+        assert excinfo.value.to_error()["capability"] == "history_nav"
+        return
+
     back = await be.back()
     assert back.url.endswith("index.html")
     fwd = await be.forward()

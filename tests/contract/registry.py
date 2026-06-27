@@ -81,6 +81,24 @@ def _launch_spec(engine: str) -> BackendSpec:
     )
 
 
+def _camoufox_skip() -> str | None:
+    import importlib.util
+
+    if importlib.util.find_spec("camoufox") is None:
+        return "camoufox not installed (optional 'stealth' extra; then run `camoufox fetch`)"
+    return None
+
+
+def _stealth_spec(engine: str, skip_reason: Callable[[], str | None]) -> BackendSpec:
+    return BackendSpec(
+        id=f"stealth[{engine}]",
+        backend_type=BackendType.STEALTH,
+        engine=engine,
+        skip_reason=skip_reason,
+        expect_stealth=True,
+    )
+
+
 def _attach_spec() -> BackendSpec:
     # The throwaway CDP target is a headless chromium, so this needs the chromium binary.
     return BackendSpec(
@@ -105,4 +123,17 @@ def backend_specs() -> list[BackendSpec]:
         specs.append(_launch_spec(engine))
     # Phase 2: attach to a real Chromium session over CDP.
     specs.append(_attach_spec())
+    # Phase 4: stealth pair. invisible_playwright is self-contained (needs only firefox);
+    # camoufox skips with a reason when its optional package/binary isn't present.
+    specs.append(
+        _stealth_spec(
+            "invisible_playwright",
+            lambda: (
+                None
+                if ENGINE_AVAILABLE.get("firefox")
+                else "playwright firefox not installed (needed for invisible_playwright stealth)"
+            ),
+        )
+    )
+    specs.append(_stealth_spec("camoufox", _camoufox_skip))
     return specs
