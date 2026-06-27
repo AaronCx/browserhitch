@@ -10,6 +10,7 @@ entering an asyncio event loop (the CLI and the MCP ``main()`` both do).
 
 from __future__ import annotations
 
+import importlib.util
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -72,8 +73,24 @@ def preflight(config: Config) -> list[Check]:
                 Check(name, True, f"stealth ({profile.engine}) — verified lazily on start")
             )
         elif profile.backend is BackendType.SAFARI:
-            checks.append(Check(name, True, "safari — verified lazily on start (macOS only)"))
+            checks.append(_check_safari(name))
     return checks
+
+
+def _check_safari(name: str) -> Check:
+    """Safari preconditions. We never auto-enable; we print the exact steps (build spec §9)."""
+    import platform
+
+    if platform.system() != "Darwin":
+        return Check(name, False, "safari requires macOS")
+    if importlib.util.find_spec("selenium") is None:
+        return Check(name, False, "selenium not installed — install the 'safari' extra")
+    # 'Allow Remote Automation' can't be probed without launching; surface the enablement steps.
+    steps = (
+        "ensure Safari automation is enabled: run `safaridriver --enable` once (sudo), then turn "
+        "on Safari > Develop > Allow Remote Automation"
+    )
+    return Check(name, True, f"macOS detected; {steps}")
 
 
 def _check_chromium_attach(name: str, profile) -> Check:  # noqa: ANN001 - profile is a Profile
