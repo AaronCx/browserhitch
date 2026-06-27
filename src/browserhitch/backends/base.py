@@ -82,8 +82,13 @@ class Backend(ABC):
         """Evaluate JS in page context. May raise UnsupportedCapability (e.g. stealth)."""
 
     @abstractmethod
-    async def screenshot(self, ref: str | None = None) -> bytes:
-        """PNG bytes of the page or a single element. Optional capability."""
+    async def screenshot(self, ref: str | None = None, annotated: bool = False) -> bytes:
+        """PNG bytes of the page or a single element.
+
+        ``annotated=True`` overlays the snapshot refs on the image and requires the
+        ``annotated_screenshots`` capability; backends without it must raise
+        :class:`~browserhitch.capabilities.UnsupportedCapability`.
+        """
 
     # ----------------------------------------------------------------------- tabs
     @abstractmethod

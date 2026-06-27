@@ -14,9 +14,13 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development :: Testing",
 ]
-# Phase 0 has no runtime dependencies beyond the standard library (tomllib ships in 3.12).
-# Driver/MCP/stealth dependencies are added in their respective phases.
-dependencies = []
+# Runtime deps grow per phase. Phase 1 adds the driver substrate (playwright) and the agent
+# interface (mcp). The stealth backends (camoufox / invisible_playwright) and Safari driver
+# (selenium) are optional extras added in their phases so the base install stays lean.
+dependencies = [
+    "mcp>=1.2",
+    "playwright>=1.49",
+]
 
 [project.scripts]
 browserhitch = "browserhitch.cli:main"
@@ -37,6 +41,7 @@ packages = ["src/browserhitch"]
 dev = [
     "ruff>=0.6",
     "pytest>=8",
+    "pytest-asyncio>=0.24",
 ]
 
 [tool.ruff]
@@ -53,3 +58,5 @@ known-first-party = ["browserhitch"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

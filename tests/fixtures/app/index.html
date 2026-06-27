@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Browserhitch Fixture App</title>
+  </head>
+  <body>
+    <h1>Browserhitch Fixture App</h1>
+    <p id="status">Fixture ready.</p>
+
+    <main>
+      <form id="greet-form" onsubmit="return false;">
+        <label for="name">Your name</label>
+        <input id="name" name="name" type="text" placeholder="Your name" />
+
+        <label>
+          <input id="subscribe" type="checkbox" />
+          Subscribe to updates
+        </label>
+
+        <label for="color">Favourite colour</label>
+        <select id="color" name="color">
+          <option value="red">Red</option>
+          <option value="green">Green</option>
+          <option value="blue">Blue</option>
+        </select>
+
+        <button id="greet" type="button" onclick="addGreeting()">Add greeting</button>
+      </form>
+
+      <ul id="result"></ul>
+
+      <p><a id="next" href="page2.html">Go to page two</a></p>
+    </main>
+
+    <script>
+      function addGreeting() {
+        const name = document.getElementById('name').value || 'stranger';
+        const color = document.getElementById('color').value;
+        const li = document.createElement('li');
+        li.className = 'greeting';
+        li.textContent = 'Hello, ' + name + '! Your colour is ' + color + '.';
+        document.getElementById('result').appendChild(li);
+      }
+    </script>
+  </body>
+</html>
