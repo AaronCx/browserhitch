@@ -213,17 +213,23 @@ class SafariBackend(Backend):
     async def close_tab(self, tab_id: str) -> None:
         if tab_id not in self._tabs:
             raise ValueError(f"unknown tab {tab_id!r}")
+        was_active = self._active_id == tab_id
 
         def _close(d: SafariDriver) -> None:
             d.switch_to.window(self._tabs[tab_id])
             d.close()
             del self._tabs[tab_id]
-            remaining = next(iter(self._tabs.values()), None)
-            if remaining is not None:
-                d.switch_to.window(remaining)
+            # Leave the driver focused on the ACTIVE tab — not just "some remaining window" —
+            # so a subsequent op doesn't operate on the wrong tab.
+            if was_active:
+                target = next(iter(self._tabs.values()), None)
+            else:
+                target = self._tabs.get(self._active_id)
+            if target is not None:
+                d.switch_to.window(target)
 
         await self._call(_close)
-        if self._active_id == tab_id:
+        if was_active:
             self._active_id = next(iter(self._tabs), None)
 
     # ------------------------------------------------------------------ introspection
@@ -234,18 +240,21 @@ class SafariBackend(Backend):
         return capabilities_for_profile(profile)
 
     # --------------------------------------------------------------------- helpers
-    def _register_tab(self, handle: str) -> str:
+    def _register_tab(self, handle: str, *, activate: bool = True) -> str:
         self._tab_counter += 1
         tab_id = f"t{self._tab_counter}"
         self._tabs[tab_id] = handle
-        self._active_id = tab_id
+        if activate:
+            self._active_id = tab_id
         return tab_id
 
     def _reconcile_tabs(self, driver: SafariDriver) -> None:
+        # Adopt site-opened windows without changing the active tab (a read-only tabs() call
+        # must not redirect subsequent ops to a popup).
         known = set(self._tabs.values())
         for handle in driver.window_handles:
             if handle not in known:
-                self._register_tab(handle)
+                self._register_tab(handle, activate=False)
         live = set(driver.window_handles)
         for tab_id, handle in list(self._tabs.items()):
             if handle not in live:
@@ -256,7 +265,14 @@ class SafariBackend(Backend):
     def _element(self, driver: SafariDriver, ref: str):
         from selenium.webdriver.common.by import By
 
-        return driver.find_element(By.CSS_SELECTOR, ref_selector(ref))
+        matches = driver.find_elements(By.CSS_SELECTOR, ref_selector(ref))
+        if not matches:
+            # Same clear failure as the Playwright backends, not a raw NoSuchElementException.
+            raise ValueError(
+                f"ref {ref!r} is not on the current page; call snapshot() first "
+                f"(refs are assigned by snapshot and become stale after navigation)"
+            )
+        return matches[0]
 
     async def _call(self, fn):
         if self._driver is None:

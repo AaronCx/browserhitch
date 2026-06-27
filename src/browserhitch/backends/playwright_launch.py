@@ -147,7 +147,12 @@ class PlaywrightLaunchBackend(Backend):
         return await self.page_info()
 
     async def reload(self) -> PageInfo:
-        await self._page().reload(wait_until=_NAV_WAIT)
+        # commit + best-effort settle (not domcontentloaded): some engines, notably Camoufox's
+        # Firefox, don't reliably re-fire DOMContentLoaded on reload and would otherwise hang.
+        page = self._page()
+        with contextlib.suppress(Exception):
+            await page.reload(wait_until="commit")
+        await self._settle(page)
         return await self.page_info()
 
     # ----------------------------------------------------------------- observation
@@ -255,22 +260,27 @@ class PlaywrightLaunchBackend(Backend):
         return capabilities_for_profile(self._profile)
 
     # --------------------------------------------------------------------- helpers
-    def _register_tab(self, page: Page) -> str:
+    def _register_tab(self, page: Page, *, activate: bool = True) -> str:
         self._tab_counter += 1
         tab_id = f"t{self._tab_counter}"
         self._tabs[tab_id] = page
-        self._active_id = tab_id
+        if activate:
+            self._active_id = tab_id
         return tab_id
 
     def _reconcile_tabs(self) -> None:
-        """Adopt pages opened by the site (e.g. target=_blank) and drop closed ones."""
+        """Adopt pages opened by the site (e.g. target=_blank) and drop closed ones.
+
+        Crucially, adopting a site-opened popup must NOT change the active tab — a read-only
+        ``tabs()`` call would otherwise silently redirect every subsequent op/ref to the popup.
+        """
         context = self._context
         if context is None:
             return
         known = set(self._tabs.values())
         for page in context.pages:
             if page not in known:
-                self._register_tab(page)
+                self._register_tab(page, activate=False)
         for tab_id, page in list(self._tabs.items()):
             if page.is_closed():
                 del self._tabs[tab_id]
