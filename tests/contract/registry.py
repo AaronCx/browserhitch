@@ -12,6 +12,9 @@ code path is genuinely exercised, not merely skipped.
 
 from __future__ import annotations
 
+import importlib.util
+import os
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -82,10 +85,23 @@ def _launch_spec(engine: str) -> BackendSpec:
 
 
 def _camoufox_skip() -> str | None:
-    import importlib.util
-
     if importlib.util.find_spec("camoufox") is None:
         return "camoufox not installed (optional 'stealth' extra; then run `camoufox fetch`)"
+    return None
+
+
+def _safari_skip() -> str | None:
+    if sys.platform != "darwin":
+        return "safari requires macOS"
+    if importlib.util.find_spec("selenium") is None:
+        return "selenium not installed (optional 'safari' extra)"
+    # Launching Safari needs a console GUI session + 'Allow Remote Automation', and a failed
+    # launch over SSH hangs ~2 min before erroring. Make it explicit opt-in to keep runs fast.
+    if not os.environ.get("BROWSERHITCH_TEST_SAFARI"):
+        return (
+            "set BROWSERHITCH_TEST_SAFARI=1 to run Safari tests "
+            "(needs a console GUI session + Safari > Develop > Allow Remote Automation)"
+        )
     return None
 
 
@@ -136,4 +152,13 @@ def backend_specs() -> list[BackendSpec]:
         )
     )
     specs.append(_stealth_spec("camoufox", _camoufox_skip))
+    # Phase 5: Safari (V2 stretch). macOS-only, never headless, single session.
+    specs.append(
+        BackendSpec(
+            id="safari",
+            backend_type=BackendType.SAFARI,
+            skip_reason=_safari_skip,
+            expect_headless=False,
+        )
+    )
     return specs

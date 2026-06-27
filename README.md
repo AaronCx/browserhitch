@@ -9,14 +9,138 @@ keeps it model-agnostic, free to run, and off any metered API.
 
 Its reason to exist is the **unifying identity/profile manager**: one place that names and manages
 real-session Chromium profiles, fresh-session Playwright engines, and stealth identities, with a
-single agent-facing contract that behaves *identically* across all of them.
+single agent-facing contract that behaves *identically* across all of them — enforced by a
+[parity test suite](tests/contract/) every backend must pass.
 
-Full documentation is built up over the phased plan in
-[`BROWSERHITCH_BUILD.md`](./BROWSERHITCH_BUILD.md). This README is fleshed out in the final phase.
+## The contract
 
-## Status
+The agent reads a **token-lean accessibility snapshot** where every actionable element has a stable
+ref (`@e1`, `@e2` …), then acts on those refs — never raw CSS/XPath:
 
-Under active construction. See `BROWSERHITCH_BUILD.md` for the phase plan and definition of done.
+```
+- heading "Browserhitch Fixture App" @e1
+- textbox "Your name" @e3
+- combobox "Favourite colour" value='red' @e5
+- button "Add greeting" @e9
+- link "Go to page two" @e11
+```
+
+The same ref resolves to the same element across consecutive snapshots of an unchanged page; refs
+are re-issued on each `snapshot()` and go stale after a navigation (acting on a stale ref fails
+fast with a clear message, never a silent mis-click).
+
+## Backends
+
+| Backend | "Act as me"? | Notes |
+|---|---|---|
+| `playwright_launch` | ❌ fresh | Chromium / Firefox / WebKit, engine-selectable. Headless; works over pure SSH. |
+| `chromium_attach` | ✅ **real session** | Attaches over CDP to *your* logged-in Chrome/Brave/Edge. The only backend with your cookies. |
+| `stealth` | ❌ fresh identity | Camoufox (primary, fingerprinted) or invisible_playwright (self-contained hedge). |
+| `safari` | ❌ fresh | Real desktop Safari via safaridriver. macOS-only, visible window, single session (V2). |
+
+### Capability negotiation — honesty is enforced, not documented
+
+Every backend reports `capabilities()`. When an agent asks for something a backend can't truthfully
+do, it gets a **structured refusal**, never a silent substitute:
+
+```json
+{"error": "unsupported_capability", "capability": "real_session",
+ "backend": "playwright_launch", "hint": "use a chromium_attach profile for logged-in sessions"}
+```
+
+This is the whole point: an agent that asks for your real session and is handed a fresh one would
+make bad decisions. Examples enforced today: `real_session` (attach only), `stealth` (stealth only),
+`annotated_screenshots` (chromium CDP only), and `history_nav` (Camoufox's patched Firefox can't do
+back/forward, so it refuses loudly instead of silently staying put).
+
+## Install
+
+Requires Python 3.12 and [`uv`](https://docs.astral.sh/uv/).
+
+```bash
+uv sync                       # base install (playwright + mcp)
+uv run playwright install chromium firefox webkit
+```
+
+Optional backends are extras:
+
+```bash
+uv sync --extra stealth       # Camoufox; then: uv run camoufox fetch
+uv sync --extra safari        # Selenium (macOS Safari)
+```
+
+## Use it from Claude Code
+
+```bash
+claude mcp add browserhitch -s user -- browserhitch-mcp
+```
+
+Then install the skill so the agent knows the workflow and capability model (a discovery stub that
+points at this repo, so it stays current):
+
+```bash
+./scripts/install_skill.sh
+```
+
+## CLI (the thin tester)
+
+```bash
+browserhitch profiles list                      # the profile/identity manager
+browserhitch profiles show work-chrome
+browserhitch preflight                          # environment checks, fail loud & early
+browserhitch open  --profile scratch https://example.com
+browserhitch snapshot --profile scratch https://example.com
+
+# Drive a sequence in one persistent session (the real parity tester):
+browserhitch run --profile scratch - <<'EOF'
+goto https://example.com
+snapshot
+fill @e3 hello
+click @e9
+read-text
+EOF
+```
+
+## Configuration
+
+Copy [`browserhitch.example.toml`](browserhitch.example.toml) to
+`~/.config/browserhitch/browserhitch.toml`. A profile is a named binding of *(backend + connection
+params + persistence + identity)*. Config keys never silently override a hard capability — e.g.
+`real_session = true` is **rejected at load time** on any non-attach backend.
+
+## Running on a monitor-less Mac (this project's target)
+
+A Mac Mini is **monitor-less, not headless** — macOS keeps WindowServer running for the console
+login session, so headful Chrome and visible-window Safari render and are drivable *as long as that
+session is logged in*.
+
+- **`chromium_attach` and `safari` need a live console GUI session.** Enable **auto-login** (System
+  Settings → Users & Groups → Automatically log in as …) so the Aqua session survives reboots and
+  the agent can attach unattended. Without it, a reboot drops to the login window and these backends
+  break until someone logs in.
+- `playwright_launch` (headless) and Camoufox `headless="virtual"` do **not** need the console
+  session and work over pure SSH.
+
+To use `chromium_attach`, launch the browser yourself with a debug port, then attach:
+
+```bash
+open -a 'Google Chrome' --args --remote-debugging-port=9222
+browserhitch open --profile work-chrome https://news.ycombinator.com
+```
+
+For Safari (V2): `safaridriver --enable` once (sudo), then Safari → Develop → **Allow Remote
+Automation**, then run Safari tests with `BROWSERHITCH_TEST_SAFARI=1`.
+
+## Development
+
+```bash
+uv run ruff check . && uv run ruff format --check .
+uv run pytest -q          # contract suite drives real browsers; skips backends not available here
+```
+
+The [contract/parity suite](tests/contract/) is the spine: every backend runs the identical suite
+and must pass identically. Two highest-priority guarantees: **ref stability** and **no silent
+degradation**.
 
 ## License
 
