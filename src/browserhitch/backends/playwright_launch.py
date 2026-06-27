@@ -9,6 +9,7 @@ across engines by construction — see ``snapshot.py``).
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, Any
 
 from browserhitch.backends.base import Backend
@@ -63,6 +64,9 @@ class PlaywrightLaunchBackend(Backend):
         self._tabs: dict[str, Page] = {}
         self._active_id: str | None = None
         self._tab_counter = 0
+        # Launch owns the browser it started and tears it down. Attach connects to a browser
+        # the user owns, so it must NOT close the context/browser on stop (see ChromiumAttach).
+        self._owns_browser = True
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self, profile: Profile) -> None:
@@ -95,7 +99,10 @@ class PlaywrightLaunchBackend(Backend):
 
     async def stop(self) -> None:
         try:
-            if self._context is not None:
+            # Only close the context when we own the browser; for an attached real session,
+            # closing it would shut the user's tabs. Closing the browser handle on a CDP
+            # connection merely disconnects Playwright — it does not kill the user's browser.
+            if self._owns_browser and self._context is not None:
                 await self._context.close()
             if self._browser is not None:
                 await self._browser.close()
@@ -112,11 +119,15 @@ class PlaywrightLaunchBackend(Backend):
         return await self.page_info()
 
     async def back(self) -> PageInfo:
-        await self._page().go_back(wait_until=_NAV_WAIT)
+        page = self._page()
+        await page.go_back(wait_until="commit")
+        await self._settle(page)
         return await self.page_info()
 
     async def forward(self) -> PageInfo:
-        await self._page().go_forward(wait_until=_NAV_WAIT)
+        page = self._page()
+        await page.go_forward(wait_until="commit")
+        await self._settle(page)
         return await self.page_info()
 
     async def reload(self) -> PageInfo:
@@ -259,6 +270,17 @@ class PlaywrightLaunchBackend(Backend):
         if self._active_id is None or self._active_id not in self._tabs:
             raise RuntimeError("no active page; call start(profile) first")
         return self._tabs[self._active_id]
+
+    async def _settle(self, page: Page) -> None:
+        """Ensure the DOM is ready after a back/forward nav, tolerating bfcache restores.
+
+        back/forward use wait_until="commit" so they never hang when Chromium restores a page
+        from the back-forward cache (which does not re-fire DOMContentLoaded). This resolves
+        immediately for a restored page and waits for a fresh parse otherwise.
+        """
+        # Best-effort: the navigation already committed, so never let this hang the agent.
+        with contextlib.suppress(Exception):
+            await page.wait_for_load_state("domcontentloaded", timeout=5000)
 
     def _locator(self, ref: str):
         return self._page().locator(ref_selector(ref))

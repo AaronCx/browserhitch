@@ -7,6 +7,7 @@ a backend exists, requesting it fails loudly with an actionable message rather t
 from __future__ import annotations
 
 from browserhitch.backends.base import Backend
+from browserhitch.backends.chromium_attach import ChromiumAttachBackend
 from browserhitch.backends.playwright_launch import PlaywrightLaunchBackend
 from browserhitch.models import BackendType, Profile
 
@@ -19,6 +20,8 @@ def create_backend(
     """Instantiate (but do not start) the backend a profile selects."""
     if profile.backend is BackendType.PLAYWRIGHT_LAUNCH:
         return PlaywrightLaunchBackend(snapshot_max_chars=snapshot_max_chars)
+    if profile.backend is BackendType.CHROMIUM_ATTACH:
+        return ChromiumAttachBackend(snapshot_max_chars=snapshot_max_chars)
     raise NotImplementedError(
         f"backend {profile.backend.value!r} (profile {profile.name!r}) is not wired yet; "
         f"it lands in a later build phase"
