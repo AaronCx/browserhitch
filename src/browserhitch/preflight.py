@@ -77,20 +77,19 @@ def preflight(config: Config) -> list[Check]:
 
 
 def _check_chromium_attach(name: str, profile) -> Check:  # noqa: ANN001 - profile is a Profile
-    """Probe the CDP endpoint's TCP reachability (full version-handshake check is Phase 2)."""
-    import socket
-    from urllib.parse import urlparse
+    """Probe the CDP endpoint with a real /json/version handshake (not just an open port)."""
+    import json
+    import urllib.request
 
-    cdp = profile.cdp_url or ""
-    parsed = urlparse(cdp)
-    host = parsed.hostname or "127.0.0.1"
-    port = parsed.port or 9222
+    cdp = (profile.cdp_url or "").rstrip("/")
+    hint = profile.launch_hint or f"launch a browser with a remote-debugging port at {cdp}"
     try:
-        with socket.create_connection((host, port), timeout=0.5):
-            return Check(name, True, f"CDP endpoint reachable at {host}:{port}")
-    except OSError:
-        hint = profile.launch_hint or f"launch a browser with --remote-debugging-port={port}"
-        return Check(name, False, f"CDP endpoint {host}:{port} unreachable — {hint}")
+        with urllib.request.urlopen(f"{cdp}/json/version", timeout=1.0) as resp:
+            info = json.loads(resp.read().decode("utf-8", "replace"))
+        browser = info.get("Browser", "an unknown browser")
+        return Check(name, True, f"CDP endpoint live at {cdp} ({browser})")
+    except Exception:
+        return Check(name, False, f"CDP endpoint {cdp} unreachable — {hint}")
 
 
 def format_report(checks: list[Check]) -> str:

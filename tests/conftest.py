@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import functools
 import http.server
+import shutil
+import socket
+import subprocess
+import tempfile
 import threading
+import time
+import urllib.request
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -12,6 +18,21 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE_APP_DIR = REPO_ROOT / "tests" / "fixtures" / "app"
+
+
+def _chromium_executable() -> str | None:
+    """Resolve the Playwright chromium binary path at collection time (outside any event loop)."""
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            exe = p.chromium.executable_path
+            return exe if exe and Path(exe).exists() else None
+    except Exception:
+        return None
+
+
+_CHROMIUM_EXE = _chromium_executable()
 
 
 @pytest.fixture
@@ -46,6 +67,59 @@ def fixture_server() -> Iterator[str]:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@pytest.fixture(scope="session")
+def cdp_endpoint() -> Iterator[str | None]:
+    """A throwaway headless-chromium CDP target so the attach backend is genuinely exercised.
+
+    Yields the CDP URL, or None if chromium is unavailable / failed to come up (callers skip).
+    """
+    if not _CHROMIUM_EXE:
+        yield None
+        return
+    port = _free_port()
+    user_dir = tempfile.mkdtemp(prefix="bh-cdp-")
+    proc = subprocess.Popen(
+        [
+            _CHROMIUM_EXE,
+            "--headless=new",
+            f"--remote-debugging-port={port}",
+            f"--user-data-dir={user_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-gpu",
+            "--disable-dev-shm-usage",
+            "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    url = f"http://127.0.0.1:{port}"
+    reachable = False
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and proc.poll() is None:
+        try:
+            with urllib.request.urlopen(f"{url}/json/version", timeout=0.5):
+                reachable = True
+                break
+        except OSError:
+            time.sleep(0.2)
+    try:
+        yield url if reachable else None
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        shutil.rmtree(user_dir, ignore_errors=True)
 
 
 @pytest.fixture
