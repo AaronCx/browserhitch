@@ -22,4 +22,6 @@ ln -s "$SRC" "$DEST"
 
 echo "Linked $DEST -> $SRC"
 echo "The skill now tracks the repo copy; edits to $SRC are picked up automatically."
-echo "Also register the MCP server:  claude mcp add browserhitch -s user -- browserhitch-mcp"
+echo
+echo "Also register the MCP server (invoke via uv so it resolves the project venv):"
+echo "  claude mcp add browserhitch -s user -- uv --directory \"$REPO_DIR\" run browserhitch-mcp"

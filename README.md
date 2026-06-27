@@ -15,11 +15,12 @@ single agent-facing contract that behaves *identically* across all of them — e
 ## The contract
 
 The agent reads a **token-lean accessibility snapshot** where every actionable element has a stable
-ref (`@e1`, `@e2` …), then acts on those refs — never raw CSS/XPath:
+ref (`@e1`, `@e2` …), then acts on those refs — never raw CSS/XPath (abridged):
 
 ```
 - heading "Browserhitch Fixture App" @e1
 - textbox "Your name" @e3
+- checkbox "Subscribe to updates" [unchecked] @e4
 - combobox "Favourite colour" value='red' @e5
 - button "Add greeting" @e9
 - link "Go to page two" @e11
@@ -71,9 +72,18 @@ uv sync --extra safari        # Selenium (macOS Safari)
 
 ## Use it from Claude Code
 
+Register the MCP server. The console script lives in the project venv (not on your global
+`PATH`), and Claude Code launches the server in its own environment — so invoke it through `uv`
+with an absolute project path:
+
 ```bash
-claude mcp add browserhitch -s user -- browserhitch-mcp
+claude mcp add browserhitch -s user -- \
+  uv --directory /abs/path/to/browserhitch run browserhitch-mcp
 ```
+
+(If you've installed browserhitch globally, e.g. `uv tool install`, the bare `browserhitch-mcp`
+works too.) The MCP server reads `~/.config/browserhitch/browserhitch.toml`; copy the example
+there first.
 
 Then install the skill so the agent knows the workflow and capability model (a discovery stub that
 points at this repo, so it stays current):
@@ -106,7 +116,12 @@ EOF
 Copy [`browserhitch.example.toml`](browserhitch.example.toml) to
 `~/.config/browserhitch/browserhitch.toml`. A profile is a named binding of *(backend + connection
 params + persistence + identity)*. Config keys never silently override a hard capability — e.g.
-`real_session = true` is **rejected at load time** on any non-attach backend.
+`real_session = true` is **rejected at load time** on any non-attach backend, and `persistent =
+true` requires a `user_data_dir`.
+
+For stealth profiles, `fingerprint_os` maps to the engine's OS spoofing; `fingerprint_seed` is
+**reserved** — the pinned Camoufox (0.4.x) exposes no deterministic-seed parameter yet, so a seed
+is accepted but not yet applied to the generated fingerprint.
 
 ## Running on a monitor-less Mac (this project's target)
 
