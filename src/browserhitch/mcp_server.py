@@ -126,6 +126,9 @@ def build_server():  # -> FastMCP
                 return {"error": "profile_error", "detail": str(exc)}
             except ValueError as exc:
                 return {"error": "invalid_argument", "detail": str(exc)}
+            except RuntimeError as exc:
+                # e.g. an unreachable chromium_attach CDP endpoint, or a not-yet-started backend.
+                return {"error": "backend_error", "detail": str(exc)}
 
         wrapper.__signature__ = inspect.signature(fn)
         return wrapper
@@ -260,6 +263,24 @@ def build_server():  # -> FastMCP
         """Close the given tab."""
         await session.require_backend().close_tab(tab_id)
         return {"ok": True}
+
+    @mcp.tool(name="eval_js")
+    @guarded
+    async def eval_js(script: str) -> Any:
+        """Evaluate a JS function-expression (e.g. '() => document.title') in page context.
+
+        An escape hatch; may return unsupported_capability where js_eval is disabled.
+        """
+        return await session.require_backend().eval_js(script)
+
+    @mcp.tool()
+    @guarded
+    async def screenshot(ref: str | None = None, annotated: bool = False) -> dict:
+        """PNG screenshot as base64. ref=None for full page; annotated overlays refs (chromium)."""
+        import base64
+
+        png = await session.require_backend().screenshot(ref, annotated)
+        return {"mime": "image/png", "base64": base64.b64encode(png).decode("ascii")}
 
     return mcp
 
