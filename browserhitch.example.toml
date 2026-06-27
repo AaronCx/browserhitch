@@ -1,0 +1,58 @@
+# browserhitch configuration — copy to ~/.config/browserhitch/browserhitch.toml and edit.
+#
+# A profile is a named binding of (backend + connection params + persistence + identity).
+# Config keys never silently override a hard capability: e.g. `real_session = true` is only
+# accepted on a chromium_attach profile and is rejected at load time anywhere else.
+
+[defaults]
+profile = "scratch"
+snapshot_max_chars = 8000        # keep the agent's context lean
+
+# --- Fresh Playwright launches (work over pure SSH; no GUI session needed) ---------------
+
+[profiles.scratch]
+backend = "playwright_launch"
+engine = "chromium"
+persistent = false
+
+[profiles.ff-test]
+backend = "playwright_launch"
+engine = "firefox"
+persistent = true
+user_data_dir = "~/.local/state/browserhitch/ff-test"
+
+[profiles.wk-test]
+backend = "playwright_launch"
+engine = "webkit"
+persistent = false
+
+# --- Attach to your real, logged-in Chromium-family browser ("act as me") ----------------
+# Launch the browser yourself with a remote-debugging port, then attach. This is the ONLY
+# backend that has your real cookies/session.
+
+[profiles.work-chrome]
+backend = "chromium_attach"
+cdp_url = "http://127.0.0.1:9222"
+# Surfaced to you by preflight if the endpoint is unreachable:
+launch_hint = "open -a 'Google Chrome' --args --remote-debugging-port=9222"
+
+[profiles.personal-brave]
+backend = "chromium_attach"
+cdp_url = "http://127.0.0.1:9223"
+launch_hint = "open -a 'Brave Browser' --args --remote-debugging-port=9223"
+
+# --- Stealth: a fresh, fingerprinted identity (NOT your real session) ---------------------
+
+[profiles.clean-7]
+backend = "stealth"
+engine = "camoufox"              # or "invisible_playwright"
+fingerprint_os = "macos"
+headless = "virtual"             # Camoufox virtual-display mode (works over SSH)
+fingerprint_seed = 7
+
+# --- Safari (V2 stretch) — macOS-only, fresh automation session, never your real Safari ---
+
+[profiles.real-safari]
+backend = "safari"
+# capabilities().real_session is forced False here regardless of config.
+# Safari requires a visible window; it cannot run headless.
