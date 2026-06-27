@@ -76,6 +76,9 @@ class StealthBackend(PlaywrightLaunchBackend):
         kwargs: dict[str, object] = {"headless": self._camoufox_headless(profile.headless)}
         if profile.fingerprint_os:
             kwargs["os"] = profile.fingerprint_os
+        # NOTE: fingerprint_seed is honoured only as far as the pinned Camoufox allows — 0.4.x
+        # exposes no deterministic-seed parameter, so a seed is not yet applied to the generated
+        # fingerprint. This is documented (README), not silently pretended.
         self._camoufox_cm = AsyncCamoufox(**kwargs)
         self._browser = await self._camoufox_cm.__aenter__()
         self._context = await self._browser.new_context()

@@ -188,6 +188,12 @@ def _validate_profile(p: Profile) -> None:
                 f"profile {p.name!r}: invalid engine {p.engine!r} for playwright_launch "
                 f"(valid: {', '.join(sorted(LAUNCH_ENGINES))})"
             )
+        if p.persistent and not p.user_data_dir:
+            raise ProfileError(
+                f"profile {p.name!r}: persistent = true requires 'user_data_dir' "
+                f"(a persistent context needs a directory; without one it would silently run "
+                f"ephemeral)"
+            )
         _reject_headless_virtual(p)
 
     elif p.backend is BackendType.CHROMIUM_ATTACH:

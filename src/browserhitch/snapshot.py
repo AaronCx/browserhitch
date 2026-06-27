@@ -116,9 +116,12 @@ SNAPSHOT_JS = r"""
     return '';
   };
   const valueOf = (el) => {
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
+    if (el.tagName === 'INPUT') {
+      const t = (el.getAttribute('type') || 'text').toLowerCase();
+      if (t === 'checkbox' || t === 'radio') return null;  // 'checked' conveys state, not value
       return el.value || '';
     }
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return el.value || '';
     return null;
   };
   const depthOf = (el) => {
