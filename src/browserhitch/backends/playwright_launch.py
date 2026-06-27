@@ -1,0 +1,279 @@
+"""``PlaywrightLaunchBackend`` — fresh Playwright-launched browser sessions.
+
+The broadest, easiest backend and the one that gets browserhitch end-to-end green. Playwright
+launches a brand-new Chromium/Firefox/WebKit (engine-selectable), so there is no real login
+state — ``capabilities().real_session`` is always False. Phase 1 exercises chromium; Phase 3
+flips the engine to firefox/webkit with no other change (the snapshot/ref contract is identical
+across engines by construction — see ``snapshot.py``).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from browserhitch.backends.base import Backend
+from browserhitch.capabilities import Capabilities, capabilities_for_profile
+from browserhitch.models import BackendType, PageInfo, Profile, Snapshot, TabInfo
+from browserhitch.snapshot import SNAPSHOT_JS, build_snapshot, ref_selector
+
+if TYPE_CHECKING:
+    from playwright.async_api import Browser, BrowserContext, Page, Playwright
+
+DEFAULT_SNAPSHOT_MAX_CHARS = 8000
+_NAV_WAIT = "domcontentloaded"
+
+# JS that draws labelled overlay boxes on every tagged element, for annotated screenshots.
+_ANNOTATE_JS = r"""
+() => {
+  const layer = document.createElement('div');
+  layer.id = '__bh_annotate';
+  layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+  document.querySelectorAll('[data-bh-ref]').forEach((el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return;
+    const box = document.createElement('div');
+    box.style.cssText = 'position:absolute;border:1px solid #e11;'
+      + 'left:' + r.left + 'px;top:' + r.top + 'px;'
+      + 'width:' + r.width + 'px;height:' + r.height + 'px;';
+    const tag = document.createElement('span');
+    tag.textContent = '@' + el.getAttribute('data-bh-ref');
+    tag.style.cssText = 'position:absolute;top:-12px;left:0;font:10px monospace;'
+      + 'background:#e11;color:#fff;padding:0 2px;';
+    box.appendChild(tag);
+    layer.appendChild(box);
+  });
+  document.documentElement.appendChild(layer);
+}
+"""
+
+_DEANNOTATE_JS = "() => { const l = document.getElementById('__bh_annotate'); if (l) l.remove(); }"
+
+
+class PlaywrightLaunchBackend(Backend):
+    """Fresh-session backend over a Playwright-launched browser engine."""
+
+    name = "playwright_launch"
+
+    def __init__(self, snapshot_max_chars: int = DEFAULT_SNAPSHOT_MAX_CHARS) -> None:
+        self._snapshot_max_chars = snapshot_max_chars
+        self._profile: Profile | None = None
+        self._pw: Playwright | None = None
+        self._browser: Browser | None = None
+        self._context: BrowserContext | None = None
+        self._tabs: dict[str, Page] = {}
+        self._active_id: str | None = None
+        self._tab_counter = 0
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self, profile: Profile) -> None:
+        from playwright.async_api import async_playwright
+
+        self._profile = profile
+        engine = profile.engine or "chromium"
+        headless = bool(profile.headless)
+        self._pw = await async_playwright().start()
+        launcher = getattr(self._pw, engine)
+
+        if profile.persistent and profile.user_data_dir:
+            from pathlib import Path
+
+            user_dir = Path(profile.user_data_dir).expanduser()
+            user_dir.mkdir(parents=True, exist_ok=True)
+            self._context = await launcher.launch_persistent_context(
+                str(user_dir), headless=headless
+            )
+            self._browser = None
+        else:
+            self._browser = await launcher.launch(headless=headless)
+            self._context = await self._browser.new_context()
+
+        # Keep action waits bounded so a stuck interaction surfaces quickly to the agent.
+        self._context.set_default_timeout(15000)
+        pages = self._context.pages
+        page = pages[0] if pages else await self._context.new_page()
+        self._register_tab(page)
+
+    async def stop(self) -> None:
+        try:
+            if self._context is not None:
+                await self._context.close()
+            if self._browser is not None:
+                await self._browser.close()
+        finally:
+            if self._pw is not None:
+                await self._pw.stop()
+            self._pw = self._browser = self._context = None
+            self._tabs.clear()
+            self._active_id = None
+
+    # ----------------------------------------------------------------- navigation
+    async def goto(self, url: str) -> PageInfo:
+        await self._page().goto(url, wait_until=_NAV_WAIT)
+        return await self.page_info()
+
+    async def back(self) -> PageInfo:
+        await self._page().go_back(wait_until=_NAV_WAIT)
+        return await self.page_info()
+
+    async def forward(self) -> PageInfo:
+        await self._page().go_forward(wait_until=_NAV_WAIT)
+        return await self.page_info()
+
+    async def reload(self) -> PageInfo:
+        await self._page().reload(wait_until=_NAV_WAIT)
+        return await self.page_info()
+
+    # ----------------------------------------------------------------- observation
+    async def snapshot(self) -> Snapshot:
+        page = self._page()
+        raw_nodes = await page.evaluate(SNAPSHOT_JS)
+        info = await self.page_info()
+        return build_snapshot(info.url, info.title, raw_nodes, self._snapshot_max_chars)
+
+    async def read_text(self) -> str:
+        return await self._page().evaluate("() => document.body ? document.body.innerText : ''")
+
+    async def page_info(self) -> PageInfo:
+        page = self._page()
+        title = await page.title()
+        ready = await page.evaluate("() => document.readyState")
+        return PageInfo(url=page.url, title=title, ready_state=str(ready))
+
+    # ----------------------------------------------------------------- interaction
+    async def click(self, ref: str) -> None:
+        await (await self._resolve(ref)).click()
+
+    async def type(self, ref: str, text: str) -> None:
+        await (await self._resolve(ref)).press_sequentially(text)
+
+    async def fill(self, ref: str, text: str) -> None:
+        await (await self._resolve(ref)).fill(text)
+
+    async def press(self, keys: str) -> None:
+        await self._page().keyboard.press(keys)
+
+    async def select(self, ref: str, value: str) -> None:
+        await (await self._resolve(ref)).select_option(value)
+
+    # ------------------------------------------------------- escape hatches / optional
+    async def eval_js(self, script: str) -> Any:
+        self._require(self.capabilities().js_eval, "js_eval", "this backend disables JS eval")
+        return await self._page().evaluate(script)
+
+    async def screenshot(self, ref: str | None = None, annotated: bool = False) -> bytes:
+        page = self._page()
+        if annotated:
+            self._require(
+                self.capabilities().annotated_screenshots,
+                "annotated_screenshots",
+                "use a chromium engine for annotated screenshots",
+            )
+            await page.evaluate(SNAPSHOT_JS)  # ensure refs are tagged
+            await page.evaluate(_ANNOTATE_JS)
+            try:
+                return await page.screenshot()
+            finally:
+                await page.evaluate(_DEANNOTATE_JS)
+        if ref is not None:
+            return await (await self._resolve(ref)).screenshot()
+        return await page.screenshot()
+
+    # ----------------------------------------------------------------------- tabs
+    async def tabs(self) -> list[TabInfo]:
+        self._reconcile_tabs()
+        result: list[TabInfo] = []
+        for tab_id, page in self._tabs.items():
+            try:
+                title = await page.title()
+            except Exception:  # noqa: BLE001 - a closing page should not break listing
+                title = ""
+            result.append(
+                TabInfo(
+                    tab_id=tab_id, url=page.url, title=title, active=(tab_id == self._active_id)
+                )
+            )
+        return result
+
+    async def new_tab(self, url: str | None = None) -> TabInfo:
+        context = self._require_context()
+        page = await context.new_page()
+        tab_id = self._register_tab(page)
+        if url:
+            await page.goto(url, wait_until=_NAV_WAIT)
+        return TabInfo(tab_id=tab_id, url=page.url, title=await page.title(), active=True)
+
+    async def switch_tab(self, tab_id: str) -> None:
+        if tab_id not in self._tabs:
+            raise ValueError(f"unknown tab {tab_id!r}")
+        self._active_id = tab_id
+        await self._tabs[tab_id].bring_to_front()
+
+    async def close_tab(self, tab_id: str) -> None:
+        if tab_id not in self._tabs:
+            raise ValueError(f"unknown tab {tab_id!r}")
+        page = self._tabs.pop(tab_id)
+        await page.close()
+        if self._active_id == tab_id:
+            self._active_id = next(iter(self._tabs), None)
+
+    # ------------------------------------------------------------------ introspection
+    def capabilities(self) -> Capabilities:
+        if self._profile is None:
+            # Capability shape is known from the engine even before start(); default chromium.
+            return capabilities_for_profile(
+                Profile(
+                    name="<unstarted>", backend=BackendType.PLAYWRIGHT_LAUNCH, engine="chromium"
+                )
+            )
+        return capabilities_for_profile(self._profile)
+
+    # --------------------------------------------------------------------- helpers
+    def _register_tab(self, page: Page) -> str:
+        self._tab_counter += 1
+        tab_id = f"t{self._tab_counter}"
+        self._tabs[tab_id] = page
+        self._active_id = tab_id
+        return tab_id
+
+    def _reconcile_tabs(self) -> None:
+        """Adopt pages opened by the site (e.g. target=_blank) and drop closed ones."""
+        context = self._context
+        if context is None:
+            return
+        known = set(self._tabs.values())
+        for page in context.pages:
+            if page not in known:
+                self._register_tab(page)
+        for tab_id, page in list(self._tabs.items()):
+            if page.is_closed():
+                del self._tabs[tab_id]
+        if self._active_id not in self._tabs:
+            self._active_id = next(iter(self._tabs), None)
+
+    def _require_context(self) -> BrowserContext:
+        if self._context is None:
+            raise RuntimeError("backend not started; call start(profile) first")
+        return self._context
+
+    def _page(self) -> Page:
+        if self._active_id is None or self._active_id not in self._tabs:
+            raise RuntimeError("no active page; call start(profile) first")
+        return self._tabs[self._active_id]
+
+    def _locator(self, ref: str):
+        return self._page().locator(ref_selector(ref))
+
+    async def _resolve(self, ref: str):
+        """Resolve a ref to a present element, failing fast with a clear message if it is stale.
+
+        Refs are assigned by ``snapshot()`` and tagged onto elements; they go stale after a
+        navigation or DOM change. Rather than let a missing ref hang on Playwright's default
+        timeout, we check presence up front and tell the agent to take a fresh snapshot.
+        """
+        locator = self._locator(ref).first
+        if await locator.count() == 0:
+            raise ValueError(
+                f"ref {ref!r} is not on the current page; call snapshot() first "
+                f"(refs are assigned by snapshot and become stale after navigation)"
+            )
+        return locator
