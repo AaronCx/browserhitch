@@ -1,7 +1,8 @@
 """Construct the right :class:`Backend` for a resolved profile.
 
-One place maps ``BackendType`` → concrete backend. Each phase wires in one more branch; until
-a backend exists, requesting it fails loudly with an actionable message rather than degrading.
+One place maps ``BackendType`` → concrete backend. A backend that cannot run on the current
+machine still constructs fine here; it fails loudly (with an actionable message) only at
+``start()``, which is where preconditions like macOS-for-Safari are checked.
 """
 
 from __future__ import annotations
@@ -9,23 +10,26 @@ from __future__ import annotations
 from browserhitch.backends.base import Backend
 from browserhitch.backends.chromium_attach import ChromiumAttachBackend
 from browserhitch.backends.playwright_launch import PlaywrightLaunchBackend
+from browserhitch.backends.safari import SafariBackend
 from browserhitch.backends.stealth import StealthBackend
 from browserhitch.models import BackendType, Profile
 
 DEFAULT_SNAPSHOT_MAX_CHARS = 8000
+
+_BACKENDS = {
+    BackendType.PLAYWRIGHT_LAUNCH: PlaywrightLaunchBackend,
+    BackendType.CHROMIUM_ATTACH: ChromiumAttachBackend,
+    BackendType.STEALTH: StealthBackend,
+    BackendType.SAFARI: SafariBackend,
+}
 
 
 def create_backend(
     profile: Profile, snapshot_max_chars: int = DEFAULT_SNAPSHOT_MAX_CHARS
 ) -> Backend:
     """Instantiate (but do not start) the backend a profile selects."""
-    if profile.backend is BackendType.PLAYWRIGHT_LAUNCH:
-        return PlaywrightLaunchBackend(snapshot_max_chars=snapshot_max_chars)
-    if profile.backend is BackendType.CHROMIUM_ATTACH:
-        return ChromiumAttachBackend(snapshot_max_chars=snapshot_max_chars)
-    if profile.backend is BackendType.STEALTH:
-        return StealthBackend(snapshot_max_chars=snapshot_max_chars)
-    raise NotImplementedError(
-        f"backend {profile.backend.value!r} (profile {profile.name!r}) is not wired yet; "
-        f"it lands in a later build phase"
-    )
+    try:
+        backend_cls = _BACKENDS[profile.backend]
+    except KeyError:  # pragma: no cover - exhaustive over BackendType
+        raise NotImplementedError(f"no backend for {profile.backend!r}") from None
+    return backend_cls(snapshot_max_chars=snapshot_max_chars)

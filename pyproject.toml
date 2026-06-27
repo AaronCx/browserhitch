@@ -34,6 +34,9 @@ Repository = "https://github.com/AaronCx/browserhitch"
 stealth = [
     "camoufox>=0.4",
 ]
+safari = [
+    "selenium>=4.20",
+]
 
 [build-system]
 requires = ["hatchling"]
