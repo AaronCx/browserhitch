@@ -25,9 +25,9 @@ jobs:
         run: uv sync --dev
 
       - name: Install Playwright browsers
-        # Chromium is the engine exercised by the Phase 1 contract suite. Phase 3 adds
-        # firefox + webkit here when the cross-engine specs are registered.
-        run: uv run playwright install --with-deps chromium
+        # All three launch engines run the contract suite (chromium also backs the throwaway
+        # CDP target for the attach backend).
+        run: uv run playwright install --with-deps chromium firefox webkit
 
       - name: Ruff lint
         run: uv run ruff check .
