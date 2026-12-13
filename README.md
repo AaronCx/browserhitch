@@ -30,6 +30,14 @@ The same ref resolves to the same element across consecutive snapshots of an unc
 are re-issued on each `snapshot()` and go stale after a navigation (acting on a stale ref fails
 fast with a clear message, never a silent mis-click).
 
+The snapshot also shows what semantic tags miss: elements made clickable by script
+(`cursor: pointer`, `onclick`, `tabindex`) appear as `clickable "..."`, and plain text in a
+`div`/`span` appears as `text "..."`. It stays within `snapshot_max_chars` (default 8000, about
+2k tokens). When a page is bigger, clickable and on-screen elements are kept first, the rest are
+counted in a closing `[N more elements not shown…]` line, and `find(text)` searches the whole
+page for an element by name, text or value, returning refs you can act on. Like `snapshot()`,
+`find()` re-issues refs, so use only refs from the latest of the two.
+
 ## Backends
 
 | Backend | "Act as me"? | Notes |
@@ -42,7 +50,11 @@ fast with a clear message, never a silent mis-click).
 ### Stealth engines
 
 All stealth engines are **fresh sessions** (`real_session=false`), never your logged-in browser.
-Pick one per profile with `engine = "..."`:
+Stealth profiles run **headed by default**: headless is the strongest bot tell (headless
+Chromium engines failed all 7 detectors in testing, and the same engines headed passed 6–7).
+Set `headless = true` to opt out (needed on a machine with no display, unless a Camoufox-family
+engine uses `headless = "virtual"` on Linux); preflight notes that headless is detectable. Camoucat holds up best
+headless. Pick an engine per profile with `engine = "..."`:
 
 | Engine | Browser | Approach | `history_nav` | Install |
 |---|---|---|---|---|
