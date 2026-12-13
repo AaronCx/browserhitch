@@ -35,3 +35,13 @@ async def test_failed_start_stops_the_backend(monkeypatch: pytest.MonkeyPatch) -
         await session.open("p", None)
     assert backend.stopped is True
     assert session.backend is None  # nothing half-started is left as the active session
+
+
+def test_http_server_keeps_one_browser_across_client_sessions() -> None:
+    """Over HTTP, clients like LM Studio reconnect every turn; the per-session lifespan hook
+    (which stops the browser) must not be installed, or the page is lost between turns."""
+    stdio = mcp_server.build_server()
+    http = mcp_server.build_server(close_on_disconnect=False, host="127.0.0.1", port=8931)
+    assert stdio.settings.lifespan is not None
+    assert http.settings.lifespan is None
+    assert (http.settings.host, http.settings.port) == ("127.0.0.1", 8931)

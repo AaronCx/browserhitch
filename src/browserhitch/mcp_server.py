@@ -126,8 +126,15 @@ def _tab_dict(tab: TabInfo) -> dict[str, Any]:
     return asdict(tab)
 
 
-def build_server():  # -> FastMCP
-    """Construct the FastMCP server and register every tool against a fresh session."""
+def build_server(*, close_on_disconnect: bool = True, **settings: Any):  # -> FastMCP
+    """Construct the FastMCP server and register every tool against a fresh session.
+
+    ``settings`` go to FastMCP (``host``/``port`` for the HTTP transport). Over stdio the client
+    owns the process, so the browser is stopped when it disconnects. Over HTTP the lifespan hook
+    runs per client session, and clients such as LM Studio reconnect every chat turn; stopping
+    the browser there would lose the page between turns, so ``close_on_disconnect=False`` keeps
+    one browser session for the life of the server process.
+    """
     from mcp.server.fastmcp import FastMCP
 
     session = Session()
@@ -142,7 +149,9 @@ def build_server():  # -> FastMCP
             with contextlib.suppress(Exception):
                 await session.close()
 
-    mcp = FastMCP("browserhitch", lifespan=lifespan)
+    if close_on_disconnect:
+        settings["lifespan"] = lifespan
+    mcp = FastMCP("browserhitch", **settings)
 
     def guarded(fn):
         """Wrap a tool so capability/active-profile/profile errors become structured results.
@@ -333,6 +342,19 @@ def build_server():  # -> FastMCP
 
 
 def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="browserhitch-mcp")
+    parser.add_argument(
+        "--http",
+        action="store_true",
+        help="serve over streamable HTTP (one long-lived browser session shared by reconnecting "
+        "clients) instead of stdio",
+    )
+    parser.add_argument("--host", default="127.0.0.1", help="HTTP bind address (default: local)")
+    parser.add_argument("--port", type=int, default=8931, help="HTTP port (default: 8931)")
+    args = parser.parse_args(argv)
+
     try:
         config = load_config()
     except ProfileError as exc:
@@ -356,7 +378,13 @@ def main(argv: list[str] | None = None) -> int:
             p.engine for p in config.profiles.values() if p.backend is BackendType.STEALTH
         )
 
-    build_server().run()
+    if args.http:
+        print(f"browserhitch-mcp: serving http://{args.host}:{args.port}/mcp", file=sys.stderr)
+        build_server(close_on_disconnect=False, host=args.host, port=args.port).run(
+            transport="streamable-http"
+        )
+    else:
+        build_server().run()
     return 0
 
 
