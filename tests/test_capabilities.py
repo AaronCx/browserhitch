@@ -57,6 +57,24 @@ def test_stealth_invisible_playwright_maps_to_firefox_engine() -> None:
     assert caps.stealth is True
 
 
+def test_stealth_camoucat_is_its_own_patched_firefox() -> None:
+    caps = capabilities_for_profile(_profile(BackendType.STEALTH, engine="camoucat"))
+    assert caps.cross_engine == "camoucat"
+    assert caps.stealth is True
+    assert caps.real_session is False
+    assert caps.annotated_screenshots is False
+    assert caps.history_nav is True  # unlike Camoufox, Camoucat navigates session history
+
+
+def test_stealth_patchright_maps_to_chromium_engine() -> None:
+    caps = capabilities_for_profile(_profile(BackendType.STEALTH, engine="patchright"))
+    assert caps.cross_engine == "chromium"
+    assert caps.stealth is True
+    assert caps.real_session is False  # undetected automation is still a fresh session
+    assert caps.annotated_screenshots is True
+    assert caps.history_nav is True
+
+
 def test_safari_caps_encode_its_physics() -> None:
     caps = capabilities_for_profile(_profile(BackendType.SAFARI, headless=False))
     assert caps.headless is False

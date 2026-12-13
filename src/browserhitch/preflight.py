@@ -69,12 +69,30 @@ def preflight(config: Config) -> list[Check]:
         elif profile.backend is BackendType.CHROMIUM_ATTACH:
             checks.append(_check_chromium_attach(name, profile))
         elif profile.backend is BackendType.STEALTH:
-            checks.append(
-                Check(name, True, f"stealth ({profile.engine}) — verified lazily on start")
-            )
+            checks.append(_check_stealth(name, profile.engine))
         elif profile.backend is BackendType.SAFARI:
             checks.append(_check_safari(name))
     return checks
+
+
+# Stealth engines that need an optional package: engine -> (module, how to install it).
+# --inexact so installing one extra does not uninstall the others.
+_STEALTH_PACKAGES = {
+    "camoufox": ("camoufox", "uv sync --inexact --extra stealth && uv run camoufox fetch"),
+    "camoucat": ("camoucat", "uv sync --inexact --extra camoucat && uv run camoucat fetch"),
+    "patchright": (
+        "patchright",
+        "uv sync --inexact --extra patchright && uv run patchright install chromium",
+    ),
+}
+
+
+def _check_stealth(name: str, engine: str | None) -> Check:
+    """Report a missing optional package now; the browser binary itself is verified on start."""
+    package = _STEALTH_PACKAGES.get(engine or "")
+    if package and importlib.util.find_spec(package[0]) is None:
+        return Check(name, False, f"{package[0]} not installed — run `{package[1]}`")
+    return Check(name, True, f"stealth ({engine}) — verified lazily on start")
 
 
 def _check_safari(name: str) -> Check:

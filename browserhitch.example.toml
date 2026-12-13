@@ -45,10 +45,18 @@ launch_hint = "open -a 'Brave Browser' --args --remote-debugging-port=9223"
 
 [profiles.clean-7]
 backend = "stealth"
-engine = "camoufox"              # or "invisible_playwright"
+engine = "camoufox"              # or "camoucat", "patchright", "invisible_playwright"
 fingerprint_os = "macos"
 headless = "virtual"             # Camoufox virtual-display mode (works over SSH)
 fingerprint_seed = 7
+
+[profiles.camoucat]
+backend = "stealth"
+engine = "camoucat"              # Camoufox's successor: patched Firefox, generated fingerprint
+
+[profiles.patchright]
+backend = "stealth"
+engine = "patchright"            # undetected-automation Chromium (no fingerprint spoofing)
 
 # --- Safari (V2 stretch) — macOS-only, fresh automation session, never your real Safari ---
 

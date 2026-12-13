@@ -23,8 +23,8 @@ class BackendType(StrEnum):
 
 # Engines that ``playwright_launch`` can drive directly.
 LAUNCH_ENGINES = frozenset({"chromium", "firefox", "webkit"})
-# Stealth sub-backends, both behind the same StealthBackend interface.
-STEALTH_ENGINES = frozenset({"camoufox", "invisible_playwright"})
+# Stealth sub-backends, all behind the same StealthBackend interface.
+STEALTH_ENGINES = frozenset({"camoufox", "camoucat", "invisible_playwright", "patchright"})
 
 
 @dataclass(frozen=True)

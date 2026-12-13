@@ -34,6 +34,9 @@ Other tools: `goto`, `back`, `forward`, `reload`, `read_text`, `page_info`, `tab
 - A few capabilities to expect in `capabilities()`: `real_session` (true only for
   `chromium_attach`), `stealth`, `js_eval`, `annotated_screenshots` (chromium only), and
   `history_nav` (false for the Camoufox stealth engine — use `goto` instead of `back`/`forward`).
+- Stealth engines: `camoufox` / `camoucat` (patched Firefox with a generated fingerprint),
+  `patchright` (Chromium with the automation leaks removed — pick it for Chromium-only sites),
+  `invisible_playwright` (light init-script hedge). All are fresh sessions, never the user's.
 
 ## Picking a profile
 

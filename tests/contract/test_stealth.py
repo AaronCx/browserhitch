@@ -61,10 +61,34 @@ async def test_camoufox_hides_webdriver(fixture_server: str) -> None:
     assert not flag
 
 
+@pytest.mark.asyncio
+async def test_camoucat_hides_webdriver(fixture_server: str) -> None:
+    if importlib.util.find_spec("camoucat") is None:
+        pytest.skip("camoucat not installed (optional 'camoucat' extra)")
+    flag = await _webdriver_flag(BackendType.STEALTH, "camoucat", fixture_server)
+    assert not flag
+
+
+@pytest.mark.asyncio
+async def test_plain_chromium_launch_exposes_webdriver(fixture_server: str) -> None:
+    if not ENGINE_AVAILABLE.get("chromium"):
+        pytest.skip("chromium not installed")
+    flag = await _webdriver_flag(BackendType.PLAYWRIGHT_LAUNCH, "chromium", fixture_server)
+    assert flag is True  # the Chromium baseline that patchright must improve on
+
+
+@pytest.mark.asyncio
+async def test_patchright_hides_webdriver(fixture_server: str) -> None:
+    if importlib.util.find_spec("patchright") is None:
+        pytest.skip("patchright not installed (optional 'patchright' extra)")
+    flag = await _webdriver_flag(BackendType.STEALTH, "patchright", fixture_server)
+    assert not flag
+
+
 def test_stealth_capabilities_are_honest() -> None:
     from browserhitch.capabilities import capabilities_for_profile
 
-    for engine in ("camoufox", "invisible_playwright"):
+    for engine in ("camoufox", "camoucat", "invisible_playwright", "patchright"):
         caps = capabilities_for_profile(
             Profile(name="s", backend=BackendType.STEALTH, engine=engine)
         )
