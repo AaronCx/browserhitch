@@ -36,7 +36,7 @@ fast with a clear message, never a silent mis-click).
 |---|---|---|
 | `playwright_launch` | ❌ fresh | Chromium / Firefox / WebKit, engine-selectable. Headless; works over pure SSH. |
 | `chromium_attach` | ✅ **real session** | Attaches over CDP to *your* logged-in Chrome/Brave/Edge. The only backend with your cookies. |
-| `stealth` | ❌ fresh identity | Camoufox (primary, fingerprinted), Camoucat (Camoufox's successor), Patchright (undetected Chromium), or invisible_playwright (self-contained hedge). |
+| `stealth` | ❌ fresh identity | Camoufox (primary, fingerprinted), Camoucat (Camoufox's successor), Patchright (undetected Chromium), Nodriver (real Chrome over raw CDP, no WebDriver/Playwright), or invisible_playwright (self-contained hedge). |
 | `safari` | ❌ fresh | Real desktop Safari via safaridriver. macOS-only, visible window, single session (V2). |
 
 ### Capability negotiation — honesty is enforced, not documented
@@ -70,6 +70,7 @@ extra you want in one command or add `--inexact`:
 uv sync --extra stealth       # Camoufox; then: uv run camoufox fetch
 uv sync --extra camoucat      # Camoucat; then: uv run camoucat fetch
 uv sync --extra patchright    # Patchright; then: uv run patchright install chromium
+uv sync --extra nodriver      # Nodriver; needs a locally installed Chrome
 uv sync --extra safari        # Selenium (macOS Safari)
 ```
 
@@ -125,7 +126,7 @@ true` requires a `user_data_dir`.
 For stealth profiles, `fingerprint_os` maps to the engine's OS spoofing; `fingerprint_seed` is
 **reserved** — the pinned Camoufox (0.4.x) exposes no deterministic-seed parameter yet, so a seed
 is accepted but not yet applied to the generated fingerprint (the same holds for Camoucat).
-Patchright does no fingerprint spoofing (it removes Chromium's automation leaks), so it ignores
+Patchright and Nodriver do no fingerprint spoofing (it removes Chromium's automation leaks), so it ignores
 both keys.
 
 ## Running on a monitor-less Mac (this project's target)

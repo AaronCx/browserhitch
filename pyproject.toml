@@ -43,6 +43,9 @@ camoucat = [
 patchright = [
     "patchright>=1.64",
 ]
+nodriver = [
+    "nodriver>=0.50",
+]
 
 [build-system]
 requires = ["hatchling"]

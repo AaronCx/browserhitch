@@ -85,10 +85,18 @@ async def test_patchright_hides_webdriver(fixture_server: str) -> None:
     assert not flag
 
 
+@pytest.mark.asyncio
+async def test_nodriver_hides_webdriver(fixture_server: str) -> None:
+    if importlib.util.find_spec("nodriver") is None:
+        pytest.skip("nodriver not installed (optional 'nodriver' extra)")
+    flag = await _webdriver_flag(BackendType.STEALTH, "nodriver", fixture_server)
+    assert not flag
+
+
 def test_stealth_capabilities_are_honest() -> None:
     from browserhitch.capabilities import capabilities_for_profile
 
-    for engine in ("camoufox", "camoucat", "invisible_playwright", "patchright"):
+    for engine in ("camoufox", "camoucat", "invisible_playwright", "nodriver", "patchright"):
         caps = capabilities_for_profile(
             Profile(name="s", backend=BackendType.STEALTH, engine=engine)
         )

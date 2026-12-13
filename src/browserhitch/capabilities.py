@@ -88,6 +88,7 @@ _STEALTH_CROSS_ENGINE = {
     "camoufox": "camoufox",
     "camoucat": "camoucat",
     "invisible_playwright": "firefox",
+    "nodriver": "chromium",
     "patchright": "chromium",
 }
 # Patched-Firefox builds that do not expose session-history navigation, so back()/forward()
@@ -99,7 +100,8 @@ _NO_HISTORY_NAV_ENGINES = frozenset({"camoufox"})
 CAPABILITY_HINTS: dict[str, str] = {
     "real_session": "use a chromium_attach profile for logged-in sessions",
     "stealth": (
-        "use a stealth profile (engine=camoufox, camoucat, patchright or invisible_playwright)"
+        "use a stealth profile (engine=camoufox, camoucat, nodriver, patchright or "
+        "invisible_playwright)"
     ),
     "annotated_screenshots": "use a chromium engine (CDP) for annotated screenshots",
     "js_eval": "this backend does not expose JS evaluation",

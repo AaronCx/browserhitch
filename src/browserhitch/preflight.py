@@ -80,6 +80,7 @@ def preflight(config: Config) -> list[Check]:
 _STEALTH_PACKAGES = {
     "camoufox": ("camoufox", "uv sync --inexact --extra stealth && uv run camoufox fetch"),
     "camoucat": ("camoucat", "uv sync --inexact --extra camoucat && uv run camoucat fetch"),
+    "nodriver": ("nodriver", "uv sync --inexact --extra nodriver (and install Chrome)"),
     "patchright": (
         "patchright",
         "uv sync --inexact --extra patchright && uv run patchright install chromium",

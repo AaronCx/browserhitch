@@ -49,6 +49,7 @@ if (!window.chrome) { window.chrome = { runtime: {} }; }
 _ENGINE_MODULES = {
     "camoufox": "camoufox.async_api",
     "camoucat": "camoucat",
+    "nodriver": "nodriver",
     "patchright": "patchright.async_api",
 }
 
