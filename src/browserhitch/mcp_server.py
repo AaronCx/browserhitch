@@ -8,6 +8,7 @@ enforced here: ``use_profile(require=[...])`` and any unsupported operation retu
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import sys
@@ -21,7 +22,7 @@ from browserhitch.capabilities import (
     capabilities_as_dict,
     capabilities_for_profile,
 )
-from browserhitch.models import PageInfo, Profile, Snapshot, TabInfo
+from browserhitch.models import BackendType, PageInfo, Profile, Snapshot, TabInfo
 from browserhitch.profiles import Config, ProfileError, load_config
 
 
@@ -50,7 +51,14 @@ class Session:
         # Enforce requested capabilities BEFORE starting anything (no silent degradation).
         assert_capabilities(caps, require or [], backend.name)
         await self.close()
-        await backend.start(profile)
+        try:
+            await backend.start(profile)
+        except BaseException:
+            # A launch that fails partway can leave a driver/browser process behind; tear down
+            # whatever did start before reporting the error.
+            with contextlib.suppress(Exception):
+                await backend.stop()
+            raise
         self.backend = backend
         self.profile = profile
         return {
@@ -101,8 +109,19 @@ def build_server():  # -> FastMCP
     """Construct the FastMCP server and register every tool against a fresh session."""
     from mcp.server.fastmcp import FastMCP
 
-    mcp = FastMCP("browserhitch")
     session = Session()
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_server):  # noqa: ANN001, ANN202
+        # Stop the active browser while the event loop is still running; otherwise Playwright's
+        # driver subprocess is torn down at interpreter exit ("unclosed transport" on Windows).
+        try:
+            yield {}
+        finally:
+            with contextlib.suppress(Exception):
+                await session.close()
+
+    mcp = FastMCP("browserhitch", lifespan=lifespan)
 
     def guarded(fn):
         """Wrap a tool so capability/active-profile/profile errors become structured results.
@@ -298,6 +317,16 @@ def main(argv: list[str] | None = None) -> int:
     report = preflight(config)
     if report:
         print(format_report(report), file=sys.stderr)
+
+    if sys.platform == "win32":
+        # Must happen before the stdio transport starts its blocking stdin reader thread: on
+        # Windows, importing numpy (pulled in by `import camoucat`) while that thread has a
+        # synchronous read pending on the stdin pipe was observed to deadlock in the DLL load.
+        from browserhitch.backends.stealth import preload_engines
+
+        preload_engines(
+            p.engine for p in config.profiles.values() if p.backend is BackendType.STEALTH
+        )
 
     build_server().run()
     return 0
