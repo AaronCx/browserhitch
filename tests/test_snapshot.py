@@ -82,3 +82,55 @@ def test_render_text_shape() -> None:
     assert any(line.strip() == '- button "Add greeting" @e4' for line in lines)
     # The checkbox renders its unchecked flag.
     assert any("unchecked" in line for line in lines)
+
+
+def _node(i: int, role: str, name: str, in_view: bool) -> dict:
+    return {"ref": f"e{i}", "role": role, "name": name, "depth": 0, "in_view": in_view}
+
+
+def test_truncation_keeps_onscreen_interactive_first_in_document_order() -> None:
+    long = "x" * 60
+    raw = [
+        _node(1, "paragraph", long, False),  # off-screen text: dropped first
+        _node(2, "button", "Off-screen buy", False),
+        _node(3, "paragraph", long, True),
+        _node(4, "link", "On-screen next", True),
+    ]
+    snap = build_snapshot("u", "t", raw, max_chars=115)  # room for one line + footer
+    assert snap.truncated
+    assert len(snap.text) <= 115
+    lines = snap.text.splitlines()
+    assert lines[0] == '- link "On-screen next" @e4'  # interactive on-screen kept
+    assert "Off-screen buy" not in snap.text and long not in snap.text
+    assert "more elements not shown" in lines[-1] and "find(text)" in lines[-1]
+    assert len(snap.nodes) == 4  # the full node list is kept for find()
+
+
+def test_truncated_text_preserves_document_order() -> None:
+    raw = [_node(i, "link", f"Link {i}", True) for i in range(1, 40)]
+    snap = build_snapshot("u", "t", raw, max_chars=300)
+    refs = [int(line.rsplit("@e", 1)[1]) for line in snap.text.splitlines()[:-1]]
+    assert refs == sorted(refs) and refs[0] == 1
+
+
+def test_mcp_snapshot_has_no_duplicate_refs_list_and_find_searches_all_nodes() -> None:
+    from browserhitch.mcp_server import _find_dict, _snapshot_dict
+
+    raw = [_node(i, "link", f"Item {i}", i < 3) for i in range(1, 400)]
+    snap = build_snapshot("u", "t", raw, max_chars=500)
+    out = _snapshot_dict(snap)
+    assert set(out) == {"url", "title", "truncated", "text"}
+    assert "Item 399" not in out["text"]
+    found = _find_dict(snap, "item 399")
+    assert found["matches"] == 1 and found["text"] == '- link "Item 399" @e399'
+
+
+def test_truncation_never_exceeds_budget_or_loses_footer_with_deep_indentation() -> None:
+    raw = [{"ref": "e1", "role": "heading", "name": "Top", "depth": 1, "in_view": True}]
+    raw += [
+        {"ref": f"e{i}", "role": "link", "name": f"Link {i}", "depth": 15, "in_view": True}
+        for i in range(2, 400)
+    ]
+    snap = build_snapshot("u", "t", raw, max_chars=2000)
+    assert snap.truncated and len(snap.text) <= 2000
+    assert snap.text.splitlines()[-1].startswith("- [") and "find(text)" in snap.text

@@ -11,6 +11,7 @@ entering an asyncio event loop (the CLI and the MCP ``main()`` both do).
 from __future__ import annotations
 
 import importlib.util
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -69,7 +70,7 @@ def preflight(config: Config) -> list[Check]:
         elif profile.backend is BackendType.CHROMIUM_ATTACH:
             checks.append(_check_chromium_attach(name, profile))
         elif profile.backend is BackendType.STEALTH:
-            checks.append(_check_stealth(name, profile.engine))
+            checks.append(_check_stealth(name, profile.engine, profile.headless))
         elif profile.backend is BackendType.SAFARI:
             checks.append(_check_safari(name))
     return checks
@@ -88,12 +89,20 @@ _STEALTH_PACKAGES = {
 }
 
 
-def _check_stealth(name: str, engine: str | None) -> Check:
+def _check_stealth(name: str, engine: str | None, headless: bool | str = False) -> Check:
     """Report a missing optional package now; the browser binary itself is verified on start."""
     package = _STEALTH_PACKAGES.get(engine or "")
     if package and importlib.util.find_spec(package[0]) is None:
         return Check(name, False, f"{package[0]} not installed — run `{package[1]}`")
-    return Check(name, True, f"stealth ({engine}) — verified lazily on start")
+    detail = f"stealth ({engine}) — verified lazily on start"
+    # "virtual" is a headed browser on an Xvfb display for the Camoufox-family engines on Linux;
+    # everywhere else the backends fall back to a plain headless launch.
+    virtual_is_headed = (
+        headless == "virtual" and engine in ("camoufox", "camoucat") and sys.platform == "linux"
+    )
+    if headless and not virtual_is_headed:
+        detail += "; note: headless is easy for bot detectors to spot, set headless = false"
+    return Check(name, True, detail)
 
 
 def _check_safari(name: str) -> Check:

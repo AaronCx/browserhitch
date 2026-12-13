@@ -144,8 +144,10 @@ def _parse_profile(name: str, table: dict[str, Any]) -> Profile:
         ) from None
 
     engine = table.get("engine")
-    # Default headless is True everywhere except Safari, which physically cannot be headless.
-    headless = table.get("headless", backend is not BackendType.SAFARI)
+    # Default headless is True except for Safari, which physically cannot be headless, and for
+    # stealth, where headless is the strongest bot tell (in the bench, headless Chromium engines
+    # failed all 7 detectors and the same engines headed passed 6-7 of 7).
+    headless = table.get("headless", backend not in (BackendType.SAFARI, BackendType.STEALTH))
     real_session = table.get("real_session")
 
     extra = {k: v for k, v in table.items() if k not in _KNOWN_PROFILE_KEYS}

@@ -44,6 +44,9 @@ INTERACTIVE_ROLES = frozenset(
         "menuitemradio",
         "tab",
         "switch",
+        # Not an ARIA role: an element made clickable by script (cursor:pointer, onclick,
+        # tabindex) with no semantic role, e.g. <span class="link" onclick=...>.
+        "clickable",
     }
 )
 
@@ -132,22 +135,107 @@ SNAPSHOT_JS = r"""
   const interactiveRoles = new Set([
     'link', 'button', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'listbox',
     'option', 'slider', 'spinbutton', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
-    'tab', 'switch',
+    'tab', 'switch', 'clickable',
   ]);
+  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+  // Roles that say nothing about clickability, so script-made interactivity may upgrade them
+  // (custom dropdown options are usually <li>). Not 'paragraph': text inside a <p> must stay.
+  const UPGRADABLE = new Set(['listitem', 'img']);
+  // An element with no semantic role that script made interactive. cursor:pointer is
+  // inherited, so only the element where it starts counts (not every child of a link).
+  const scriptRole = (el) => {
+    if (el === document.body) return null;  // `body {cursor:pointer}` is an iOS workaround
+    if (el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable)) {
+      return 'textbox';
+    }
+    const tabindex = (el.getAttribute('tabindex') || '').trim();
+    if (el.hasAttribute('onclick') || (tabindex !== '' && Number(tabindex) >= 0)) {
+      return 'clickable';
+    }
+    const parent = el.parentElement;
+    if (getComputedStyle(el).cursor === 'pointer'
+        && !(parent && parent !== document.body && getComputedStyle(parent).cursor === 'pointer')) {
+      return 'clickable';
+    }
+    return null;
+  };
+  const ownText = (el) => collapse(Array.from(el.childNodes)
+    .filter((c) => c.nodeType === Node.TEXT_NODE).map((c) => c.textContent).join(' '));
+  const inView = (el) => {
+    const b = el.getBoundingClientRect();
+    return b.width > 0 && b.height > 0 && b.bottom > 0 && b.right > 0
+      && b.top < window.innerHeight && b.left < window.innerWidth;
+  };
+  // Elements whose emitted name already includes all of their text (so descendants' text is
+  // not repeated as separate text nodes).
+  const NAMED_BY_TEXT = new Set(['BUTTON', 'A', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'P',
+    'SUMMARY', 'OPTION']);
+  const coversText = new Set();
+  const actionable = new Set();  // emitted interactive elements (a click inside one is theirs)
+  const within = (el, set) => {
+    for (let p = el.parentElement; p; p = p.parentElement) if (set.has(p)) return true;
+    return false;
+  };
+  // Own computed style is not enough for the new paths: children of a display:none or [hidden]
+  // container still report display:block, but render no boxes.
+  const rendered = (el) => (
+    el.checkVisibility ? el.checkVisibility() : el.getClientRects().length > 0);
+  // The element's emitted name holds all of its text only if that text fits the 200-char name.
+  const nameHoldsAllText = (el) => collapse(el.innerText || el.textContent).length <= 200;
+  const svgName = (el) => {
+    const t = el.querySelector('title');
+    return collapse(el.getAttribute('aria-label') || (t ? t.textContent : ''));
+  };
+  const MAX_NODES = 2000;  // non-text nodes
+  const MAX_TEXT = 3000;   // text nodes get their own cap so they can't crowd out controls
 
   document.querySelectorAll('[data-bh-ref]').forEach((e) => e.removeAttribute('data-bh-ref'));
   const out = [];
-  let n = 0;
+  let n = 0, nMain = 0, nText = 0;
   if (!document.body) return out;
   const all = [document.body, ...document.body.querySelectorAll('*')];
   for (const el of all) {
-    const r = roleOf(el);
-    if (!r) continue;
-    if (r === 'label') continue;  // labels only name their inputs; skip the redundant node
+    if (SKIP_TAGS.has(el.tagName.toUpperCase())) continue;
+    if (el.ownerSVGElement) continue;  // inside an <svg>: the <svg> itself is the leaf
+    const isSvg = el.tagName.toLowerCase() === 'svg';
+    let r = isSvg ? null : roleOf(el);
+    if (r === 'label') {  // labels only name their inputs; their text is already in that name
+      coversText.add(el);
+      continue;
+    }
+    let name = '';
+    if (UPGRADABLE.has(r) && scriptRole(el) === 'clickable') r = 'clickable';
+    if (!r) {
+      r = scriptRole(el);
+      if (r === 'clickable') {
+        if (!visible(el) || !rendered(el) || within(el, actionable)) continue;
+        name = (isSvg ? svgName(el)
+          : collapse(el.getAttribute('aria-label') || el.innerText)).slice(0, 200);
+      } else if (r === null) {
+        if (isSvg) {  // a non-interactive icon or chart: keep it only if it is labelled
+          const label = svgName(el);
+          if (!label || !rendered(el)) continue;
+          r = 'img';
+          name = label.slice(0, 200);
+        } else {
+        // Plain text sitting directly in an unnamed element (div/span/td...).
+        const t = ownText(el);
+        if (!t || within(el, coversText) || !visible(el) || !rendered(el)) continue;
+        if (nText >= MAX_TEXT) continue;
+        r = 'text';
+        name = t.slice(0, 200);
+        }
+      }
+    }
     if (!visible(el)) continue;
-    const name = nameOf(el);
+    if (!name) name = nameOf(el);
     const interactive = interactiveRoles.has(r);
     if (!interactive && !name && r !== 'heading') continue;
+    // A wrapper whose text overflows its name must not hide what is inside it.
+    const wholeText = nameHoldsAllText(el);
+    if ((r === 'clickable' || NAMED_BY_TEXT.has(el.tagName)) && wholeText) coversText.add(el);
+    if (interactive && (r !== 'clickable' || wholeText)) actionable.add(el);
+    if (r === 'text') nText += 1; else nMain += 1;
     n += 1;
     const ref = 'e' + n;
     el.setAttribute('data-bh-ref', ref);
@@ -160,8 +248,9 @@ SNAPSHOT_JS = r"""
       depth: depthOf(el),
       disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
       checked: isCheck ? !!el.checked : null,
+      in_view: inView(el),
     });
-    if (n >= 2000) break;
+    if (nMain >= MAX_NODES) break;
   }
   return out;
 }
@@ -212,13 +301,58 @@ def build_snapshot(
             depth=int(node.get("depth", 0) or 0),
             disabled=bool(node.get("disabled", False)),
             checked=node.get("checked"),
+            in_view=bool(node.get("in_view", True)),
         )
         for node in raw_nodes
     )
     full_text = render_nodes_text(nodes)
-    truncated = len(full_text) > max_chars
-    text = full_text[:max_chars] if truncated else full_text
-    return Snapshot(url=url, title=title, nodes=nodes, text=text, truncated=truncated)
+    if len(full_text) <= max_chars:
+        return Snapshot(url=url, title=title, nodes=nodes, text=full_text, truncated=False)
+    return Snapshot(
+        url=url, title=title, nodes=nodes, text=_prioritized_text(nodes, max_chars), truncated=True
+    )
+
+
+def _priority(node: SnapshotNode) -> int:
+    """Lower is kept first: what the agent can act on and see now, then the rest of the page."""
+    interactive = node.role in INTERACTIVE_ROLES
+    if node.in_view:
+        return 0 if interactive else 1
+    if interactive:
+        return 2
+    return 3 if node.role == "heading" else 4
+
+
+def _prioritized_text(nodes: tuple[SnapshotNode, ...], max_chars: int) -> str:
+    """Fit the snapshot into ``max_chars`` by priority, not document order.
+
+    Plain truncation keeps only the top of the page, so on a long page most controls vanish.
+    Instead nodes are admitted by :func:`_priority` (interactive + on-screen first) until the
+    budget is spent, then rendered in document order, with a closing line that says how much
+    was left out and how to reach it.
+    """
+
+    def footer(omitted: int) -> str:
+        return (
+            f"- [{omitted} more elements not shown; "
+            "use find(text) to locate one by its name or text]"
+        )
+
+    # Upper bound per line: its zero-indent rendering plus the indent it can have relative to
+    # the shallowest node overall (the kept set's shallowest node is never shallower), + newline.
+    base = min(n.depth for n in nodes)
+    lengths = [len(render_nodes_text((n,))) + 2 * (n.depth - base) + 1 for n in nodes]
+    order = sorted(range(len(nodes)), key=lambda i: (_priority(nodes[i]), i))
+    budget = max_chars - len(footer(len(nodes)))  # widest footer this page can need
+    kept: set[int] = set()
+    for i in order:
+        if lengths[i] <= budget:
+            kept.add(i)
+            budget -= lengths[i]
+    tail = footer(len(nodes) - len(kept))
+    if not kept:
+        return tail[:max_chars]  # only if max_chars cannot even hold the footer
+    return f"{render_nodes_text(tuple(nodes[i] for i in sorted(kept)))}\n{tail}"
 
 
 def render_nodes_text(nodes: tuple[SnapshotNode, ...]) -> str:

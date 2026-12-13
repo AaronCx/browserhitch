@@ -78,6 +78,8 @@ class SnapshotNode:
     name: str
     value: str | None = None
     depth: int = 0
+    # Whether the element intersects the viewport when snapshotted (drives truncation priority).
+    in_view: bool = True
     # Optional flags the agent may use to decide what is interactable.
     disabled: bool = False
     checked: bool | None = None

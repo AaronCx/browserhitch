@@ -12,7 +12,7 @@ import contextlib
 import functools
 import inspect
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any
 
 from browserhitch.backends.base import Backend
@@ -94,10 +94,31 @@ def _snapshot_dict(snap: Snapshot) -> dict[str, Any]:
         "url": snap.url,
         "title": snap.title,
         "truncated": snap.truncated,
+        # Every ref is already in ``text``. A separate per-node list duplicated it, was never
+        # truncated, and made up 70-95% of each snapshot's tokens, so it is not returned.
         "text": snap.text,
-        "refs": [
-            {"ref": n.ref, "role": n.role, "name": n.name, "value": n.value} for n in snap.nodes
-        ],
+    }
+
+
+_FIND_LIMIT = 50
+
+
+def _find_dict(snap: Snapshot, query: str) -> dict[str, Any]:
+    """Elements whose name, value or role contains ``query`` (case-insensitive)."""
+    from browserhitch.snapshot import render_nodes_text
+
+    q = query.strip().lower()
+    hits = [
+        n
+        for n in snap.nodes
+        if q and (q in n.name.lower() or q in (n.value or "").lower() or q == n.role)
+    ]
+    shown = tuple(hits[:_FIND_LIMIT])
+    return {
+        "query": query,
+        "matches": len(hits),
+        "text": render_nodes_text(tuple(replace(n, depth=0) for n in shown)),
+        "truncated": len(hits) > _FIND_LIMIT,
     }
 
 
@@ -215,6 +236,13 @@ def build_server():  # -> FastMCP
     async def snapshot() -> dict:
         """Accessibility snapshot with stable refs (act on these refs, never raw CSS)."""
         return _snapshot_dict(await session.require_backend().snapshot())
+
+    @mcp.tool()
+    @guarded
+    async def find(query: str) -> dict:
+        """Find elements by name, text or value anywhere on the page, including parts a long
+        snapshot left out. Returns matching lines with refs you can act on."""
+        return _find_dict(await session.require_backend().snapshot(), query)
 
     @mcp.tool()
     @guarded

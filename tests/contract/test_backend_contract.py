@@ -155,6 +155,30 @@ async def test_click_mutates_state(app: tuple[Started, str]) -> None:
     assert "Hello, stranger!" in text
 
 
+@pytest.mark.asyncio
+async def test_script_clickable_and_plain_text_visible(app: tuple[Started, str]) -> None:
+    """Elements made clickable by script (cursor:pointer + listener, no role) and plain text in a
+    div must appear in the snapshot, and the clickable must be actionable by its ref."""
+    started, _ = app
+    be = started.backend
+    snap = await be.snapshot()
+    assert any(n.role == "text" and "plain note text" in n.name.lower() for n in snap.nodes), (
+        snap.text
+    )
+    await be.click(_find_ref(snap, "clickable", "terms"))
+    assert "Terms opened." in await be.read_text()
+
+    snap = await be.snapshot()
+    # Content inside a [hidden] container renders nothing, so it must not be offered.
+    assert not any("hidden secret" in n.name.lower() for n in snap.nodes), snap.text
+    # Label text is already the input's name; it must not repeat as a separate text node.
+    assert any(n.role == "textbox" and n.name == "Nickname" for n in snap.nodes), snap.text
+    assert not any(n.role == "text" and n.name == "Nickname" for n in snap.nodes), snap.text
+    # A list item made clickable by script is upgraded to clickable and actionable.
+    await be.click(_find_ref(snap, "clickable", "pick this option"))
+    assert "Option picked." in await be.read_text()
+
+
 # ---- #4 type / fill / select reflected in the next snapshot ------------------------------
 @pytest.mark.asyncio
 async def test_fill_and_type_reflected(app: tuple[Started, str]) -> None:

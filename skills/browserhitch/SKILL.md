@@ -16,6 +16,10 @@ identically across every backend. You observe with `snapshot`, then act on the r
    `@e2` …) plus its role, name, and value. Read this, don't screenshot by default.
 3. **Act on refs** — `click(ref)`, `fill(ref, text)`, `type(ref, text)`, `select(ref, value)`,
    `press(keys)`. Never pass CSS/XPath; only refs from the latest snapshot.
+   Elements made clickable by script show as `clickable "..."` and loose text as `text "..."`.
+   On a long page the snapshot keeps clickable and on-screen elements and ends with
+   `[N more elements not shown…]`: use **`find(text)`** to get the ref of anything else.
+   `find()` re-issues refs just like `snapshot()`: only use refs from the latest of the two.
 4. **`snapshot()` again** to observe the result. Refs are re-issued each snapshot and **go stale
    after a navigation** — always re-snapshot after `goto`/`click`-that-navigates/`back`.
 
