@@ -125,6 +125,28 @@ points at this repo, so it stays current):
 ./scripts/install_skill.sh
 ```
 
+## Use it from LM Studio (or any client that reconnects)
+
+Some MCP clients start a stdio server for each chat turn and stop it afterwards. LM Studio does
+this, so a stdio browserhitch loses its browser, and the page, between turns. Run browserhitch as
+one long-lived HTTP server instead; clients can connect and disconnect while a single browser
+session stays open:
+
+```bash
+browserhitch-mcp --http                 # serves http://127.0.0.1:8931/mcp (local only)
+browserhitch-mcp --http --port 9000     # another port; --host to bind elsewhere
+```
+
+Then point the client at the URL. For LM Studio, in `~/.lmstudio/mcp.json`:
+
+```json
+{ "mcpServers": { "browserhitch": { "url": "http://127.0.0.1:8931/mcp" } } }
+```
+
+Start the server at login so it is always there (on Windows, a hidden launcher in the Startup
+folder works). Anything that can reach the port can drive the browser, so keep the default
+`127.0.0.1` bind.
+
 ## CLI (the thin tester)
 
 ```bash
