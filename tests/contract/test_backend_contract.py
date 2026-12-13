@@ -57,6 +57,8 @@ def spec(request: pytest.FixtureRequest) -> Iterator[BackendSpec]:
 _ENV_NOT_READY = (
     "not installed",
     "camoufox fetch",
+    "camoucat fetch",
+    "patchright install",
     "Allow Remote Automation",
     "safaridriver",
     "requires macOS",
@@ -263,6 +265,9 @@ async def test_reload_and_optional_ops(app: tuple[Started, str]) -> None:
 
     if caps.js_eval:
         assert await be.eval_js("() => 1 + 1") == 2
+        # eval_js runs in the page's own context: it must see the page's globals, not an
+        # isolated world (patchright evaluates in an isolated world unless told otherwise).
+        assert await be.eval_js("() => typeof addGreeting") == "function"
 
     assert (await be.screenshot())[:8] == _PNG_MAGIC
 

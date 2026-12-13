@@ -23,7 +23,7 @@ class Capabilities:
     headless: bool  # False for Safari (a visible window is required)
     annotated_screenshots: bool  # CDP path only
     js_eval: bool  # may be False/limited in stealth mode
-    cross_engine: str  # "chromium" | "firefox" | "webkit" | "camoufox" | "safari"
+    cross_engine: str  # "chromium" | "firefox" | "webkit" | "camoufox" | "camoucat" | "safari"
     concurrent_sessions: int  # 1 for Safari, N otherwise
     # back/forward session-history navigation. False for Camoufox, whose patched Firefox does
     # not expose it — so back()/forward() refuse loudly instead of silently staying put.
@@ -82,10 +82,25 @@ def capabilities_as_dict(caps: Capabilities) -> dict[str, object]:
 _DEFAULT_CONCURRENCY = 8
 _STEALTH_CONCURRENCY = 4
 
+# What each stealth engine really is: invisible_playwright is Playwright Firefox, Patchright is a
+# patched Chromium driver, and Camoufox/Camoucat are their own patched Firefox/Juggler builds.
+_STEALTH_CROSS_ENGINE = {
+    "camoufox": "camoufox",
+    "camoucat": "camoucat",
+    "invisible_playwright": "firefox",
+    "patchright": "chromium",
+}
+# Patched-Firefox builds that do not expose session-history navigation, so back()/forward()
+# refuse loudly instead of silently staying put. (Camoucat does navigate history; the contract
+# suite's test_navigation_history exercises it.)
+_NO_HISTORY_NAV_ENGINES = frozenset({"camoufox"})
+
 #: Actionable hint shown when a required capability is missing, keyed by capability name.
 CAPABILITY_HINTS: dict[str, str] = {
     "real_session": "use a chromium_attach profile for logged-in sessions",
-    "stealth": "use a stealth profile (engine=camoufox or invisible_playwright)",
+    "stealth": (
+        "use a stealth profile (engine=camoufox, camoucat, patchright or invisible_playwright)"
+    ),
     "annotated_screenshots": "use a chromium engine (CDP) for annotated screenshots",
     "js_eval": "this backend does not expose JS evaluation",
     "headless": "this backend requires a visible window (no headless mode)",
@@ -123,19 +138,18 @@ def capabilities_for_profile(profile: Profile) -> Capabilities:
             concurrent_sessions=_DEFAULT_CONCURRENCY,
         )
     elif backend is BackendType.STEALTH:
-        # invisible_playwright is Firefox-based; Camoufox is a patched Firefox/Juggler build.
-        is_camoufox = (profile.engine or "camoufox") == "camoufox"
-        cross = "camoufox" if is_camoufox else "firefox"
+        engine = profile.engine or "camoufox"
+        cross = _STEALTH_CROSS_ENGINE.get(engine, engine)
         caps = Capabilities(
             real_session=False,
             stealth=True,
             headless=True,
-            annotated_screenshots=False,
+            # Annotated screenshots are a Chromium-only path; Patchright is Chromium.
+            annotated_screenshots=(cross == "chromium"),
             js_eval=True,
             cross_engine=cross,
             concurrent_sessions=_STEALTH_CONCURRENCY,
-            # Camoufox's patched Firefox does not expose session-history navigation.
-            history_nav=not is_camoufox,
+            history_nav=engine not in _NO_HISTORY_NAV_ENGINES,
         )
     elif backend is BackendType.SAFARI:
         caps = Capabilities(

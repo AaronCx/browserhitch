@@ -37,6 +37,12 @@ stealth = [
 safari = [
     "selenium>=4.20",
 ]
+camoucat = [
+    "camoucat[geoip]>=0.5.10",
+]
+patchright = [
+    "patchright>=1.64",
+]
 
 [build-system]
 requires = ["hatchling"]
