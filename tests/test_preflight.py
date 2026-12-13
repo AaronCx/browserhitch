@@ -45,3 +45,19 @@ def test_preload_imports_known_engines_and_ignores_missing_or_unknown(
     monkeypatch.setattr(importlib, "import_module", fake_import)
     stealth.preload_engines(["camoufox", "camoucat", "patchright", "invisible_playwright", None])
     assert sorted(imported) == ["camoucat", "camoufox.async_api", "patchright.async_api"]
+
+
+def test_headless_stealth_profile_gets_a_detection_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: object())
+    assert "headless is easy" in preflight._check_stealth("n", "nodriver", True).detail
+    assert "headless" not in preflight._check_stealth("n", "nodriver", False).detail
+
+
+def test_virtual_headless_is_not_flagged_where_it_is_headed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: object())
+    monkeypatch.setattr(preflight.sys, "platform", "linux")
+    assert "headless" not in preflight._check_stealth("c", "camoucat", "virtual").detail
+    monkeypatch.setattr(preflight.sys, "platform", "win32")
+    assert "headless is easy" in preflight._check_stealth("c", "camoucat", "virtual").detail

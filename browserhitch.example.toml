@@ -46,6 +46,7 @@ launch_hint = "open -a 'Brave Browser' --args --remote-debugging-port=9223"
 [profiles.clean-7]
 backend = "stealth"
 engine = "camoufox"              # or "camoucat", "nodriver", "patchright", "invisible_playwright"
+# Stealth profiles are headed unless they set headless; headless is easy for bot detectors to spot.
 fingerprint_os = "macos"
 headless = "virtual"             # Camoufox virtual-display mode (works over SSH)
 fingerprint_seed = 7

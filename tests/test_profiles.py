@@ -243,3 +243,27 @@ def test_env_override_config_path(
     assert default_config_path() == path
     config = load_config()  # no explicit path → uses env override
     assert config.default_profile == "a"
+
+
+def test_stealth_defaults_to_headed(make_config: Callable[[str], Path]) -> None:
+    """Headless is the strongest bot tell, so a stealth profile is headed unless it says not."""
+    path = make_config(
+        """
+        [defaults]
+        profile = "s"
+        [profiles.s]
+        backend = "stealth"
+        engine = "patchright"
+        [profiles.h]
+        backend = "stealth"
+        engine = "patchright"
+        headless = true
+        [profiles.p]
+        backend = "playwright_launch"
+        engine = "chromium"
+        """
+    )
+    cfg = load_config(path)
+    assert cfg.get("s").headless is False
+    assert cfg.get("h").headless is True
+    assert cfg.get("p").headless is True  # non-stealth defaults are unchanged
