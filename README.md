@@ -39,6 +39,23 @@ fast with a clear message, never a silent mis-click).
 | `stealth` | ❌ fresh identity | Camoufox (primary, fingerprinted), Camoucat (Camoufox's successor), Patchright (undetected Chromium), Nodriver (real Chrome over raw CDP, no WebDriver/Playwright), or invisible_playwright (self-contained hedge). |
 | `safari` | ❌ fresh | Real desktop Safari via safaridriver. macOS-only, visible window, single session (V2). |
 
+### Stealth engines
+
+All stealth engines are **fresh sessions** (`real_session=false`), never your logged-in browser.
+Pick one per profile with `engine = "..."`:
+
+| Engine | Browser | Approach | `history_nav` | Install |
+|---|---|---|---|---|
+| `nodriver` | Real Chrome | Raw CDP with no WebDriver, no Playwright and no `Runtime.enable`; trusted input events. Hardest to detect, especially headed. | ✅ | `--extra nodriver` + a local Chrome |
+| `patchright` | Chromium | Patched Playwright driver with the CDP automation leaks removed. | ✅ | `--extra patchright` + `patchright install chromium` |
+| `camoucat` | Patched Firefox | Generated fingerprint (Camoufox's successor). | ✅ | `--extra camoucat` + `camoucat fetch` |
+| `camoufox` | Patched Firefox | Generated fingerprint. | ❌ refuses `back`/`forward` | `--extra stealth` + `camoufox fetch` |
+| `invisible_playwright` | Playwright Firefox | Init script strips `navigator.webdriver`; a light, self-contained hedge. | ✅ | built in (needs Playwright firefox) |
+
+`eval_js` always runs in the page's own JavaScript world, so page globals are visible. Camoucat
+and Patchright default to an isolated world, and browserhitch opts them out; that is the
+trade-off of using this escape hatch on a stealth profile.
+
 ### Capability negotiation — honesty is enforced, not documented
 
 Every backend reports `capabilities()`. When an agent asks for something a backend can't truthfully
@@ -126,8 +143,9 @@ true` requires a `user_data_dir`.
 For stealth profiles, `fingerprint_os` maps to the engine's OS spoofing; `fingerprint_seed` is
 **reserved** — the pinned Camoufox (0.4.x) exposes no deterministic-seed parameter yet, so a seed
 is accepted but not yet applied to the generated fingerprint (the same holds for Camoucat).
-Patchright and Nodriver do no fingerprint spoofing (it removes Chromium's automation leaks), so it ignores
-both keys.
+Patchright and Nodriver do no fingerprint spoofing (they hide the automation instead), so they
+ignore both keys. A Nodriver profile also accepts `browser_executable_path` to pick a specific
+Chrome.
 
 ## Running on a monitor-less Mac (this project's target)
 
@@ -151,6 +169,23 @@ browserhitch open --profile work-chrome https://news.ycombinator.com
 
 For Safari (V2): `safaridriver --enable` once (sudo), then Safari → Develop → **Allow Remote
 Automation**, then run Safari tests with `BROWSERHITCH_TEST_SAFARI=1`.
+
+## Running on Windows
+
+browserhitch is tested on Windows 11 as well:
+
+- **Your real browser (`chromium_attach`)**: start Chrome with a debugging port and a separate
+  profile. Recent Chrome versions refuse remote debugging on the default profile:
+  `& "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir="$env:LOCALAPPDATA\chrome-agent"`.
+  The `launch_hint` values in the example config are macOS commands.
+- **`uv run` / `uv sync` fail with "being used by another process"** while any client (Claude
+  Code, Codex, …) has the MCP server running: Windows locks `browserhitch-mcp.exe`. Close those
+  clients first, or use `uv run --no-sync` for tests.
+- **Install extras together** (`uv sync --extra camoucat --extra patchright --extra nodriver`) or
+  add `--inexact`. A plain `uv sync --extra X` removes the extras you didn't name.
+- Already handled for you: stealth engine modules are imported before the MCP stdio transport
+  starts, because importing native extensions afterwards can deadlock on Windows. Nodriver also
+  finds Chrome even when an MCP client's restricted environment omits `PROGRAMFILES`.
 
 ## Development
 
