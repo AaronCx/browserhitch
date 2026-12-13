@@ -75,6 +75,13 @@ def test_stealth_patchright_maps_to_chromium_engine() -> None:
     assert caps.history_nav is True
 
 
+def test_stealth_nodriver_maps_to_chromium_engine() -> None:
+    caps = capabilities_for_profile(_profile(BackendType.STEALTH, engine="nodriver"))
+    assert caps.cross_engine == "chromium"
+    assert caps.stealth is True
+    assert caps.real_session is False  # nodriver launches a fresh Chrome profile, not yours
+
+
 def test_safari_caps_encode_its_physics() -> None:
     caps = capabilities_for_profile(_profile(BackendType.SAFARI, headless=False))
     assert caps.headless is False

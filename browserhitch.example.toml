@@ -45,7 +45,7 @@ launch_hint = "open -a 'Brave Browser' --args --remote-debugging-port=9223"
 
 [profiles.clean-7]
 backend = "stealth"
-engine = "camoufox"              # or "camoucat", "patchright", "invisible_playwright"
+engine = "camoufox"              # or "camoucat", "nodriver", "patchright", "invisible_playwright"
 fingerprint_os = "macos"
 headless = "virtual"             # Camoufox virtual-display mode (works over SSH)
 fingerprint_seed = 7
@@ -57,6 +57,12 @@ engine = "camoucat"              # Camoufox's successor: patched Firefox, genera
 [profiles.patchright]
 backend = "stealth"
 engine = "patchright"            # undetected-automation Chromium (no fingerprint spoofing)
+
+[profiles.nodriver]
+backend = "stealth"
+engine = "nodriver"              # real Chrome over raw CDP: no WebDriver, no Runtime.enable
+headless = false                 # headless Chrome is easier to detect; a window will open
+# browser_executable_path = "C:/Program Files/Google/Chrome/Application/chrome.exe"
 
 # --- Safari (V2 stretch) — macOS-only, fresh automation session, never your real Safari ---
 

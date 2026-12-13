@@ -105,6 +105,12 @@ def _patchright_skip() -> str | None:
     return None
 
 
+def _nodriver_skip() -> str | None:
+    if importlib.util.find_spec("nodriver") is None:
+        return "nodriver not installed (optional 'nodriver' extra; needs a local Chrome)"
+    return None
+
+
 def _safari_skip() -> str | None:
     if sys.platform != "darwin":
         return "safari requires macOS"
@@ -169,6 +175,7 @@ def backend_specs() -> list[BackendSpec]:
     specs.append(_stealth_spec("camoufox", _camoufox_skip))
     specs.append(_stealth_spec("camoucat", _camoucat_skip))
     specs.append(_stealth_spec("patchright", _patchright_skip))
+    specs.append(_stealth_spec("nodriver", _nodriver_skip))
     # Phase 5: Safari (V2 stretch). macOS-only, never headless, single session.
     specs.append(
         BackendSpec(

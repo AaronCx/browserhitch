@@ -28,6 +28,11 @@ def create_backend(
     profile: Profile, snapshot_max_chars: int = DEFAULT_SNAPSHOT_MAX_CHARS
 ) -> Backend:
     """Instantiate (but do not start) the backend a profile selects."""
+    if profile.backend is BackendType.STEALTH and profile.engine == "nodriver":
+        # nodriver is not Playwright-based, so it has its own backend class.
+        from browserhitch.backends.nodriver_backend import NodriverBackend
+
+        return NodriverBackend(snapshot_max_chars=snapshot_max_chars)
     try:
         backend_cls = _BACKENDS[profile.backend]
     except KeyError:  # pragma: no cover - exhaustive over BackendType

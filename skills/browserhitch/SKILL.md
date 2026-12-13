@@ -36,6 +36,7 @@ Other tools: `goto`, `back`, `forward`, `reload`, `read_text`, `page_info`, `tab
   `history_nav` (false for the Camoufox stealth engine — use `goto` instead of `back`/`forward`).
 - Stealth engines: `camoufox` / `camoucat` (patched Firefox with a generated fingerprint),
   `patchright` (Chromium with the automation leaks removed — pick it for Chromium-only sites),
+  `nodriver` (real Chrome driven over raw CDP, no WebDriver/Playwright — the hardest to detect),
   `invisible_playwright` (light init-script hedge). All are fresh sessions, never the user's.
 
 ## Picking a profile
