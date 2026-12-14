@@ -38,6 +38,16 @@ counted in a closing `[N more elements not shown…]` line, and `find(text)` sea
 page for an element by name, text or value, returning refs you can act on. Like `snapshot()`,
 `find()` re-issues refs, so use only refs from the latest of the two.
 
+Dynamic pages: after `goto` and every action, browserhitch waits (briefly, bounded) until the page
+stops changing. `wait_for(text)` waits for content that arrives later, and `wait_for()` with no text
+returns whatever appears next (both re-snapshot, so they re-issue refs too), `scroll(ref?, direction)` loads lazy and infinite-scroll content (the page,
+or the scrolling box around `ref`), and `hover(ref)` reveals hover-only menus. The snapshot reads
+open shadow roots and same-origin frames (cross-origin frames are out of reach of page script),
+and it leaves out text a person can't see: zero-size or transparent text, visually hidden clips,
+content parked off the page, and anything inside hidden containers. Hidden prompt-injection
+text and honeypot fields use exactly those tricks. The Safari backend shows shadow/frame content
+but cannot act on it yet, and it does not implement `hover` or `scroll` (it refuses them).
+
 ## Backends
 
 | Backend | "Act as me"? | Notes |

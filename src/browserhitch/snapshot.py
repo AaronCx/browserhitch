@@ -74,8 +74,18 @@ SNAPSHOT_JS = r"""
     return 'textbox';
   };
   const collapse = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  // Elements may live in open shadow roots or same-origin frames: style them with their own
+  // window, and walk "up" across shadow hosts and frame elements.
+  const cs = (el) => (el.ownerDocument.defaultView || window).getComputedStyle(el);
+  const parentOf = (el) => {
+    if (el.parentElement) return el.parentElement;
+    const root = el.getRootNode && el.getRootNode();
+    if (root && root.host) return root.host;
+    const win = el.ownerDocument && el.ownerDocument.defaultView;
+    return (win && win.frameElement) || null;
+  };
   const visible = (el) => {
-    const s = window.getComputedStyle(el);
+    const s = cs(el);
     if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
     if (el.hasAttribute('hidden')) return false;
     if (el.getAttribute('aria-hidden') === 'true') return false;
@@ -90,17 +100,18 @@ SNAPSHOT_JS = r"""
   const nameOf = (el) => {
     const al = el.getAttribute('aria-label');
     if (al && collapse(al)) return collapse(al);
+    const scope = el.getRootNode ? el.getRootNode() : document;  // document or shadow root
     const lb = el.getAttribute('aria-labelledby');
     if (lb) {
       const txt = lb.split(/\s+/).map((id) => {
-        const e = document.getElementById(id);
+        const e = scope.getElementById ? scope.getElementById(id) : null;
         return e ? e.innerText : '';
       }).join(' ');
       if (collapse(txt)) return collapse(txt);
     }
-    if (el.id) {
+    if (el.id && scope.querySelector) {
       const escaped = window.CSS ? CSS.escape(el.id) : el.id;
-      const lab = document.querySelector('label[for="' + escaped + '"]');
+      const lab = scope.querySelector('label[for="' + escaped + '"]');
       if (lab && collapse(lab.innerText)) return collapse(lab.innerText);
     }
     const wrap = el.closest && el.closest('label');
@@ -116,6 +127,15 @@ SNAPSHOT_JS = r"""
       const t = collapse(el.innerText);
       if (t) return t.slice(0, 200);
     }
+    // An image-only link or icon-only button is named by its image's alt or icon's label.
+    if (el.tagName === 'A' || el.tagName === 'BUTTON') {
+      const media = el.querySelector('img[alt], svg[aria-label], svg title, [aria-label]');
+      if (media) {
+        const label = media.getAttribute('alt') || media.getAttribute('aria-label')
+          || media.textContent;
+        if (collapse(label)) return collapse(label).slice(0, 200);
+      }
+    }
     return '';
   };
   const valueOf = (el) => {
@@ -129,7 +149,7 @@ SNAPSHOT_JS = r"""
   };
   const depthOf = (el) => {
     let d = 0, p = el;
-    while (p && p !== document.body) { p = p.parentElement; d += 1; }
+    while (p && p !== document.body) { p = parentOf(p); d += 1; }
     return Math.min(d, 20);
   };
   const interactiveRoles = new Set([
@@ -144,7 +164,7 @@ SNAPSHOT_JS = r"""
   // An element with no semantic role that script made interactive. cursor:pointer is
   // inherited, so only the element where it starts counts (not every child of a link).
   const scriptRole = (el) => {
-    if (el === document.body) return null;  // `body {cursor:pointer}` is an iOS workaround
+    if (el.tagName === 'BODY') return null;  // `body {cursor:pointer}` is an iOS workaround
     if (el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable)) {
       return 'textbox';
     }
@@ -152,19 +172,80 @@ SNAPSHOT_JS = r"""
     if (el.hasAttribute('onclick') || (tabindex !== '' && Number(tabindex) >= 0)) {
       return 'clickable';
     }
-    const parent = el.parentElement;
-    if (getComputedStyle(el).cursor === 'pointer'
-        && !(parent && parent !== document.body && getComputedStyle(parent).cursor === 'pointer')) {
+    const parent = parentOf(el);
+    if (cs(el).cursor === 'pointer'
+        && !(parent && parent !== document.body && cs(parent).cursor === 'pointer')) {
       return 'clickable';
     }
     return null;
   };
   const ownText = (el) => collapse(Array.from(el.childNodes)
-    .filter((c) => c.nodeType === Node.TEXT_NODE).map((c) => c.textContent).join(' '));
-  const inView = (el) => {
+    .filter((c) => c.nodeType === 3).map((c) => c.textContent).join(' '));
+  // Bounding box in top-level viewport coordinates (adds enclosing frames' offsets).
+  const topRect = (el) => {
     const b = el.getBoundingClientRect();
+    let x = b.left, y = b.top;
+    for (let w = el.ownerDocument.defaultView; w && w.frameElement; w = w.parent) {
+      const f = w.frameElement.getBoundingClientRect();
+      x += f.left; y += f.top;
+    }
+    return {left: x, top: y, right: x + b.width, bottom: y + b.height,
+      width: b.width, height: b.height};
+  };
+  const inView = (el) => {
+    const b = topRect(el);
     return b.width > 0 && b.height > 0 && b.bottom > 0 && b.right > 0
       && b.top < window.innerHeight && b.left < window.innerWidth;
+  };
+  // Present in the DOM but not visible to a person: zero-size or transparent text, a visually
+  // hidden clip, or parked so far off the page that no scrolling reaches it. Hidden prompt
+  // injections and honeypot fields use exactly these tricks, so such nodes are not offered.
+  // Something on screen besides text: an image or icon inside, a background image, a ::before /
+  // ::after glyph, or gradient text (background-clip:text, whose `color` is transparent).
+  const MEDIA = 'img,svg,canvas,video,picture,input,select,textarea';
+  const drawsSomething = (el) => {
+    if (el.matches(MEDIA) || (el.querySelector && el.querySelector(MEDIA))) return true;
+    for (let p = el, i = 0; p && i < 4; i += 1, p = parentOf(p)) {
+      const ps = cs(p);
+      if (ps.backgroundClip === 'text' || ps.webkitBackgroundClip === 'text') return true;
+    }
+    const s = cs(el);
+    if (s.backgroundImage && s.backgroundImage !== 'none') return true;
+    const view = el.ownerDocument.defaultView || window;
+    for (const pseudo of ['::before', '::after']) {
+      const content = view.getComputedStyle(el, pseudo).content;
+      if (content && content !== 'none' && content !== 'normal' && content !== '""') return true;
+    }
+    return false;
+  };
+  const sizeOrColorHidesText = (s) => {
+    if (parseFloat(s.fontSize) < 1) return true;
+    // Fully transparent text: alpha 0 in rgba(r, g, b, 0) or rgb(r g b / 0). (Not merely a
+    // color ending in 0: black is rgb(0, 0, 0).)
+    const c = s.color.replace(/\s/g, '');
+    return c === 'transparent' || /^rgba\([\d.]+,[\d.]+,[\d.]+,0(\.0+)?\)$/.test(c)
+      || /\/0(\.0+)?%?\)$/.test(c);
+  };
+  const clipped = (s) => /rect\(0(px)?,0(px)?,0(px)?,0(px)?\)/.test(s.clip.replace(/\s/g, ''))
+    || /inset\(50%\)/.test(s.clipPath);
+  const effectivelyInvisible = (el, role) => {
+    // Zero-size / transparent text only hides plain text: links and buttons styled that way are
+    // usually icon or image controls, and anything that draws an image or glyph is visible.
+    if (!interactiveRoles.has(role) && sizeOrColorHidesText(cs(el)) && !drawsSomething(el)) {
+      return true;
+    }
+    const b = el.getBoundingClientRect(), w = el.ownerDocument.defaultView || window;
+    const offPage = b.right + w.scrollX <= 0 || b.bottom + w.scrollY <= 0;
+    for (let p = el, i = 0; p && i < 6; i += 1, p = parentOf(p)) {
+      const ps = cs(p);
+      // A visually hidden (sr-only) clip on the element or a near ancestor.
+      if (clipped(ps)) return true;
+      // Parked off the page with absolute/fixed positioning (the classic `left:-9999px`), and
+      // actually at negative page coordinates: a popover placed above its anchor is not.
+      if (offPage && (ps.position === 'absolute' || ps.position === 'fixed')
+          && (parseFloat(ps.left) <= -500 || parseFloat(ps.top) <= -500)) return true;
+    }
+    return false;
   };
   // Elements whose emitted name already includes all of their text (so descendants' text is
   // not repeated as separate text nodes).
@@ -173,13 +254,27 @@ SNAPSHOT_JS = r"""
   const coversText = new Set();
   const actionable = new Set();  // emitted interactive elements (a click inside one is theirs)
   const within = (el, set) => {
-    for (let p = el.parentElement; p; p = p.parentElement) if (set.has(p)) return true;
+    for (let p = parentOf(el); p; p = parentOf(p)) if (set.has(p)) return true;
     return false;
   };
-  // Own computed style is not enough for the new paths: children of a display:none or [hidden]
-  // container still report display:block, but render no boxes.
-  const rendered = (el) => (
-    el.checkVisibility ? el.checkVisibility() : el.getClientRects().length > 0);
+  // Text coverage stops at shadow-root and frame boundaries: an ancestor's innerText (its name)
+  // never includes shadow or frame content, so it can't stand in for it.
+  const coveredText = (el) => {
+    for (let p = el.parentElement; p; p = p.parentElement) if (coversText.has(p)) return true;
+    return false;
+  };
+  // Own computed style is not enough: children of a display:none, [hidden] or visibility:hidden
+  // container still report their own style as visible but render nothing. An opacity:0 ancestor
+  // counts only on screen: off screen it is usually a reveal-on-scroll animation's start state.
+  // Exempt: <option>s of a closed <select>, image-map <area>s, and display:contents elements,
+  // none of which have a box of their own.
+  const rendered = (el) => {
+    if (['OPTION', 'OPTGROUP', 'AREA'].includes(el.tagName)) return true;
+    if (cs(el).display === 'contents') return true;
+    if (!el.checkVisibility) return el.getClientRects().length > 0;
+    if (!el.checkVisibility({visibilityProperty: true})) return false;
+    return el.checkVisibility({opacityProperty: true}) || !inView(el);
+  };
   // The element's emitted name holds all of its text only if that text fits the 200-char name.
   const nameHoldsAllText = (el) => collapse(el.innerText || el.textContent).length <= 200;
   const svgName = (el) => {
@@ -189,11 +284,26 @@ SNAPSHOT_JS = r"""
   const MAX_NODES = 2000;  // non-text nodes
   const MAX_TEXT = 3000;   // text nodes get their own cap so they can't crowd out controls
 
-  document.querySelectorAll('[data-bh-ref]').forEach((e) => e.removeAttribute('data-bh-ref'));
+  // Document order across open shadow roots and same-origin frames (frameset pages included:
+  // their `body` is the <frameset>). Cross-origin frames can't be read from page script.
+  const all = [];
+  const collect = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      all.push(el);
+      if (el.shadowRoot) collect(el.shadowRoot);
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let d = null;
+        try { d = el.contentDocument; } catch (e) { d = null; }
+        if (d && d.body) { all.push(d.body); collect(d.body); }
+      }
+    }
+  };
   const out = [];
   let n = 0, nMain = 0, nText = 0;
   if (!document.body) return out;
-  const all = [document.body, ...document.body.querySelectorAll('*')];
+  all.push(document.body);
+  collect(document.body);
+  for (const el of all) el.removeAttribute('data-bh-ref');  // refs are re-issued every snapshot
   for (const el of all) {
     if (SKIP_TAGS.has(el.tagName.toUpperCase())) continue;
     if (el.ownerSVGElement) continue;  // inside an <svg>: the <svg> itself is the leaf
@@ -220,14 +330,14 @@ SNAPSHOT_JS = r"""
         } else {
         // Plain text sitting directly in an unnamed element (div/span/td...).
         const t = ownText(el);
-        if (!t || within(el, coversText) || !visible(el) || !rendered(el)) continue;
+        if (!t || coveredText(el) || !visible(el) || !rendered(el)) continue;
         if (nText >= MAX_TEXT) continue;
         r = 'text';
         name = t.slice(0, 200);
         }
       }
     }
-    if (!visible(el)) continue;
+    if (!visible(el) || !rendered(el) || effectivelyInvisible(el, r)) continue;
     if (!name) name = nameOf(el);
     const interactive = interactiveRoles.has(r);
     if (!interactive && !name && r !== 'heading') continue;

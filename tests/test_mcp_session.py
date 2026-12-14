@@ -45,3 +45,35 @@ def test_http_server_keeps_one_browser_across_client_sessions() -> None:
     assert stdio.settings.lifespan is not None
     assert http.settings.lifespan is None
     assert (http.settings.host, http.settings.port) == ("127.0.0.1", 8931)
+
+
+class _GrowingBackend:
+    """Fake backend whose page gains an element on the third snapshot."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def snapshot(self):  # noqa: ANN201
+        from browserhitch.snapshot import build_snapshot
+
+        self.calls += 1
+        nodes = [{"ref": "e1", "role": "button", "name": "Load data", "depth": 0}]
+        if self.calls >= 3:
+            nodes.append({"ref": "e2", "role": "text", "name": "Data loaded!", "depth": 0})
+        return build_snapshot("u", "t", nodes, 8000)
+
+    async def read_text(self) -> str:
+        return ""
+
+
+@pytest.mark.asyncio
+async def test_wait_for_without_text_returns_whatever_appears_next() -> None:
+    found = await mcp_server.wait_for_text(_GrowingBackend(), None, timeout_s=5)
+    assert found["found"] is True
+    assert found["text"] == '- text "Data loaded!" @e2'  # only the new element, not the button
+
+
+@pytest.mark.asyncio
+async def test_wait_for_with_text_does_not_match_role_names() -> None:
+    found = await mcp_server.wait_for_text(_GrowingBackend(), "button", timeout_s=0.5)
+    assert found["found"] is False  # "button" is a role here, not text on the page

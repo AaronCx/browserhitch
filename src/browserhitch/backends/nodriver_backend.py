@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import os
 import sys
@@ -26,8 +27,9 @@ from typing import Any
 from browserhitch.backends.base import Backend
 from browserhitch.backends.playwright_launch import _ANNOTATE_JS, _DEANNOTATE_JS
 from browserhitch.capabilities import Capabilities, capabilities_for_profile
+from browserhitch.dom_js import DEEP_FIND_JS, POINT_JS, SCROLL_JS, SETTLE_JS, call
 from browserhitch.models import BackendType, PageInfo, Profile, Snapshot, TabInfo
-from browserhitch.snapshot import SNAPSHOT_JS, build_snapshot, ref_selector
+from browserhitch.snapshot import SNAPSHOT_JS, build_snapshot, normalize_ref, ref_selector
 
 _NAV_TIMEOUT = 15.0
 
@@ -90,6 +92,13 @@ def _find_windows_chrome() -> str | None:
     return None
 
 
+def _stale(ref: str | None) -> str:
+    return (
+        f"ref {ref!r} is not on the current page; call snapshot() first "
+        f"(refs are assigned by snapshot and become stale after navigation)"
+    )
+
+
 class NodriverBackend(Backend):
     """Fresh stealth session over nodriver-driven Chrome."""
 
@@ -142,6 +151,7 @@ class NodriverBackend(Backend):
         tab = self._page()
         await tab.get(url)
         await self._wait_ready(tab)
+        await self._settle(tab, max_ms=4000)  # script-rendered content arrives after parse
         return await self.page_info()
 
     async def back(self) -> PageInfo:
@@ -186,21 +196,60 @@ class NodriverBackend(Backend):
         return PageInfo(url=url, title=title, ready_state=str(ready))
 
     # ----------------------------------------------------------------- interaction
+    # Elements in the top document use nodriver's element API. Elements inside open shadow roots
+    # or same-origin frames (which DOM.querySelector can't reach) are located by script and
+    # driven with trusted Input events at their on-screen position.
     async def click(self, ref: str) -> None:
-        element = await self._resolve(ref)
-        await element.scroll_into_view()
-        await element.mouse_click()
+        element = await self._element(ref)
+        if element is not None:
+            await element.scroll_into_view()
+            await element.mouse_click()
+        else:
+            await self._mouse_click(*await self._point(ref))
+        await self._settle(self._page())
 
     async def type(self, ref: str, text: str) -> None:
-        element = await self._resolve(ref)
-        await element.focus()
-        await element.send_keys(text)
+        element = await self._element(ref)
+        if element is not None:
+            await self._click_to_focus(element)
+            await element.send_keys(text)
+        else:
+            with contextlib.suppress(Exception):
+                await self._mouse_click(*await self._point(ref))
+            await self._deep_focus(ref, clear=False)
+            await self._page().send(self._uc.cdp.input_.insert_text(text))
+        await self._settle(self._page())
 
     async def fill(self, ref: str, text: str) -> None:
-        element = await self._resolve(ref)
-        await element.focus()
-        await element.clear_input()
-        await element.send_keys(text)
+        element = await self._element(ref)
+        if element is not None:
+            await self._click_to_focus(element)
+            await element.clear_input()
+            await element.send_keys(text)
+        else:
+            with contextlib.suppress(Exception):
+                await self._mouse_click(*await self._point(ref))
+            await self._deep_focus(ref, clear=True)
+            await self._page().send(self._uc.cdp.input_.insert_text(text))
+        await self._settle(self._page())
+
+    async def hover(self, ref: str) -> None:
+        x, y = await self._point(ref)
+        await self._page().send(self._uc.cdp.input_.dispatch_mouse_event("mouseMoved", x, y))
+        await self._settle(self._page())
+
+    async def scroll(
+        self, ref: str | None = None, direction: str = "down", amount: float = 1.0
+    ) -> dict[str, Any]:
+        arg = {"id": normalize_ref(ref) if ref else None, "direction": direction, "amount": amount}
+        count = "document.getElementsByTagName('*').length"
+        before = await self._eval(self._page(), count)
+        result = await self._eval(self._page(), call(SCROLL_JS, json.dumps(arg)))
+        if result.get("error") == "stale_ref":
+            raise ValueError(_stale(ref))
+        await self._settle(self._page())
+        result["new_elements"] = max(0, await self._eval(self._page(), count) - before)
+        return result
 
     async def press(self, keys: str) -> None:
         *mods, key = keys.split("+")
@@ -230,13 +279,14 @@ class NodriverBackend(Backend):
                 "keyUp", modifiers=modifiers, key=key_name, code=code, windows_virtual_key_code=vk
             )
         )
+        await self._settle(tab)
 
     async def select(self, ref: str, value: str) -> None:
-        await self._resolve(ref)
-        selector = json.dumps(ref_selector(ref))
-        await self._eval(
-            self._page(), f"({_SELECT_JS})(document.querySelector({selector}), {json.dumps(value)})"
-        )
+        found = self._deep_find_expr(ref)
+        if not await self._eval(self._page(), f"!!{found}"):
+            raise ValueError(_stale(ref))
+        await self._eval(self._page(), f"({_SELECT_JS})({found}, {json.dumps(value)})")
+        await self._settle(self._page())
 
     # ------------------------------------------------------- escape hatches / optional
     async def eval_js(self, script: str) -> Any:
@@ -269,11 +319,12 @@ class NodriverBackend(Backend):
             return base64.b64decode(data)
         clip = None
         if ref is not None:
-            await self._resolve(ref)
-            selector = json.dumps(ref_selector(ref))
+            found = self._deep_find_expr(ref)
+            if not await self._eval(tab, f"!!{found}"):
+                raise ValueError(_stale(ref))
             x, y, w, h = await self._eval(
                 tab,
-                f"(() => {{ const el = document.querySelector({selector}); el.scrollIntoView();"
+                f"(() => {{ const el = {found}; el.scrollIntoView({{behavior: 'instant'}});"
                 " const r = el.getBoundingClientRect();"
                 " return [r.left + scrollX, r.top + scrollY, r.width, r.height]; })()",
             )
@@ -356,17 +407,66 @@ class NodriverBackend(Backend):
                 pass
             await asyncio.sleep(0.05)
 
-    async def _resolve(self, ref: str) -> Any:
-        """Resolve a ref to an element, failing fast (not after a timeout) if it is stale."""
+    async def _element(self, ref: str) -> Any:
+        """The ref's element if it is in the top document (nodriver Element), else None."""
+        return await self._page().query_selector(ref_selector(ref))
+
+    def _deep_find_expr(self, ref: str) -> str:
+        """JS expression for the ref's element wherever the snapshot looks (shadow, frames)."""
+        return call(DEEP_FIND_JS, json.dumps(normalize_ref(ref)))
+
+    async def _point(self, ref: str) -> tuple[float, float]:
+        """Top-level viewport point at the element's center (scrolled into view), or stale."""
+        res = await self._eval(self._page(), call(POINT_JS, json.dumps({"id": normalize_ref(ref)})))
+        if not isinstance(res, dict) or res.get("error"):
+            raise ValueError(_stale(ref))
+        return float(res["x"]), float(res["y"])
+
+    async def _click_to_focus(self, element: Any) -> None:
+        """Click a field before typing (some pages ignore input that wasn't preceded by a real
+        click); fall back to plain focus if the click fails."""
+        try:
+            await element.scroll_into_view()
+            await element.mouse_click()
+        except Exception:  # noqa: BLE001
+            await element.focus()
+
+    async def _mouse_click(self, x: float, y: float) -> None:
+        input_ = self._uc.cdp.input_
+        left = input_.MouseButton.LEFT
         tab = self._page()
-        selector = ref_selector(ref)
-        element = await tab.query_selector(selector)
-        if element is None:
-            raise ValueError(
-                f"ref {ref!r} is not on the current page; call snapshot() first "
-                f"(refs are assigned by snapshot and become stale after navigation)"
+        await tab.send(input_.dispatch_mouse_event("mouseMoved", x, y))
+        await tab.send(
+            input_.dispatch_mouse_event("mousePressed", x, y, button=left, click_count=1)
+        )
+        await tab.send(
+            input_.dispatch_mouse_event("mouseReleased", x, y, button=left, click_count=1)
+        )
+
+    async def _deep_focus(self, ref: str, *, clear: bool) -> None:
+        found = self._deep_find_expr(ref)
+        reset = (
+            "if ('value' in el) { el.value = ''; }"
+            " else if (el.isContentEditable) { el.textContent = ''; }"
+            " el.dispatchEvent(new Event('input', {bubbles: true}));"
+            if clear
+            else ""
+        )
+        ok = await self._eval(
+            self._page(),
+            f"(() => {{ const el = {found}; if (!el) return false; el.focus(); {reset}"
+            " return true; })()",
+        )
+        if not ok:
+            raise ValueError(_stale(ref))
+
+    async def _settle(self, tab: Any, max_ms: int = 2500) -> None:
+        """Wait (bounded) until the DOM stops changing; never fail the action over it."""
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(
+                self._eval(tab, call(SETTLE_JS, json.dumps({"quiet_ms": 300, "max_ms": max_ms}))),
+                timeout=max_ms / 1000 + 2,
             )
-        return element
 
     def _register_tab(self, tab: Any, *, activate: bool = True) -> str:
         self._tab_counter += 1
