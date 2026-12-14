@@ -76,6 +76,22 @@ class Backend(ABC):
     @abstractmethod
     async def select(self, ref: str, value: str) -> None: ...
 
+    async def hover(self, ref: str) -> None:
+        """Move the pointer over an element (reveals hover-only menus and captions)."""
+        raise UnsupportedCapability("hover", self.name, "this backend cannot hover; try click")
+
+    async def scroll(
+        self, ref: str | None = None, direction: str = "down", amount: float = 1.0
+    ) -> dict[str, Any]:
+        """Scroll the page, or the scrollable container around ``ref``, by ``amount`` screens.
+
+        Returns ``{"target": "page"|"element", "scrolled_px": int, "at_end": bool,
+        "new_elements": int}`` (elements added while scrolling, e.g. by a lazy loader).
+        """
+        raise UnsupportedCapability(
+            "scroll", self.name, "this backend cannot scroll; try press('PageDown')"
+        )
+
     # ----------------------------------------------------- escape hatches / optional
     @abstractmethod
     async def eval_js(self, script: str) -> Any:

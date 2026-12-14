@@ -9,13 +9,16 @@ across engines by construction — see ``snapshot.py``).
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from browserhitch.backends.base import Backend
 from browserhitch.capabilities import Capabilities, capabilities_for_profile
+from browserhitch.dom_js import SCROLL_JS, SETTLE_JS
 from browserhitch.models import BackendType, PageInfo, Profile, Snapshot, TabInfo
-from browserhitch.snapshot import SNAPSHOT_JS, build_snapshot, ref_selector
+from browserhitch.snapshot import SNAPSHOT_JS, build_snapshot, normalize_ref, ref_selector
 
 if TYPE_CHECKING:
     from playwright.async_api import Browser, BrowserContext, Page, Playwright
@@ -46,6 +49,28 @@ _ANNOTATE_JS = r"""
   document.documentElement.appendChild(layer);
 }
 """
+
+
+async def _click_to_focus(locator) -> None:  # noqa: ANN001 - a Playwright Locator
+    """Click a field before typing, as a person would: some pages only accept input after a
+    real click (focus alone, or fill(), leaves them empty). Best effort: a field that can't be
+    clicked (covered, say) is still typed into via focus."""
+    with contextlib.suppress(Exception):
+        await locator.click(timeout=3000)
+
+
+def _origin(url: str) -> str:
+    """scheme://host[:port] for http(s) URLs; '' for about:, data:, blob: (same-origin frames)."""
+    parts = urlsplit(url or "")
+    return f"{parts.scheme}://{parts.netloc}" if parts.scheme in ("http", "https") else ""
+
+
+def _stale_ref_message(ref: str | None) -> str:
+    return (
+        f"ref {ref!r} is not on the current page; call snapshot() first "
+        f"(refs are assigned by snapshot and become stale after navigation)"
+    )
+
 
 _DEANNOTATE_JS = "() => { const l = document.getElementById('__bh_annotate'); if (l) l.remove(); }"
 
@@ -115,7 +140,11 @@ class PlaywrightLaunchBackend(Backend):
 
     # ----------------------------------------------------------------- navigation
     async def goto(self, url: str) -> PageInfo:
-        await self._page().goto(url, wait_until=_NAV_WAIT)
+        page = self._page()
+        await page.goto(url, wait_until=_NAV_WAIT)
+        # Script-rendered pages (SPAs, data fetched after load) are often still empty at
+        # DOMContentLoaded; give the DOM a moment to stop changing before the agent looks.
+        await self._settle_dom(page, max_ms=4000)
         return await self.page_info()
 
     async def back(self) -> PageInfo:
@@ -174,18 +203,46 @@ class PlaywrightLaunchBackend(Backend):
     # ----------------------------------------------------------------- interaction
     async def click(self, ref: str) -> None:
         await (await self._resolve(ref)).click()
+        await self._settle_dom(self._page())
 
     async def type(self, ref: str, text: str) -> None:
-        await (await self._resolve(ref)).press_sequentially(text)
+        locator = await self._resolve(ref)
+        await _click_to_focus(locator)
+        await locator.press_sequentially(text)
+        await self._settle_dom(self._page())
 
     async def fill(self, ref: str, text: str) -> None:
-        await (await self._resolve(ref)).fill(text)
+        locator = await self._resolve(ref)
+        await _click_to_focus(locator)
+        await locator.fill(text)
+        await self._settle_dom(self._page())
 
     async def press(self, keys: str) -> None:
         await self._page().keyboard.press(keys)
+        await self._settle_dom(self._page())
 
     async def select(self, ref: str, value: str) -> None:
         await (await self._resolve(ref)).select_option(value)
+        await self._settle_dom(self._page())
+
+    async def hover(self, ref: str) -> None:
+        await (await self._resolve(ref)).hover()
+        await self._settle_dom(self._page())
+
+    async def scroll(
+        self, ref: str | None = None, direction: str = "down", amount: float = 1.0
+    ) -> dict[str, Any]:
+        page = self._page()
+        arg = {"id": normalize_ref(ref) if ref else None, "direction": direction, "amount": amount}
+        count = "() => document.getElementsByTagName('*').length"
+        before = await page.evaluate(count)
+        result = await page.evaluate(SCROLL_JS, arg)
+        if result.get("error") == "stale_ref":
+            raise ValueError(_stale_ref_message(ref))
+        await self._settle_dom(page)  # lazy loaders append content on scroll
+        # Tell the agent whether scrolling loaded anything (infinite scroll, lazy lists).
+        result["new_elements"] = max(0, await page.evaluate(count) - before)
+        return result
 
     # ------------------------------------------------------- escape hatches / optional
     async def eval_js(self, script: str) -> Any:
@@ -308,6 +365,18 @@ class PlaywrightLaunchBackend(Backend):
         with contextlib.suppress(Exception):
             await page.wait_for_load_state("domcontentloaded", timeout=5000)
 
+    async def _settle_dom(self, page: Page, max_ms: int = 2500) -> None:
+        """Wait (bounded) until the DOM stops changing; never fail or hang the action over it.
+
+        The outer timeout covers what the in-page cap can't: a page that replaced setTimeout,
+        or an alert()/confirm() the action opened, which blocks evaluation until dismissed.
+        """
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(
+                page.evaluate(SETTLE_JS, {"quiet_ms": 300, "max_ms": max_ms}),
+                timeout=max_ms / 1000 + 2,
+            )
+
     def _locator(self, ref: str):
         return self._page().locator(ref_selector(ref))
 
@@ -317,11 +386,21 @@ class PlaywrightLaunchBackend(Backend):
         Refs are assigned by ``snapshot()`` and tagged onto elements; they go stale after a
         navigation or DOM change. Rather than let a missing ref hang on Playwright's default
         timeout, we check presence up front and tell the agent to take a fresh snapshot.
+        Playwright's CSS engine already pierces open shadow roots; elements inside frames are
+        found by checking each frame (the main frame first).
         """
-        locator = self._locator(ref).first
-        if await locator.count() == 0:
-            raise ValueError(
-                f"ref {ref!r} is not on the current page; call snapshot() first "
-                f"(refs are assigned by snapshot and become stale after navigation)"
-            )
-        return locator
+        selector = ref_selector(ref)
+        page = self._page()
+        main_origin = _origin(page.url)
+        for frame in page.frames:
+            # Only frames the snapshot can read (same origin, or about:/srcdoc). A cross-origin
+            # frame (an ad, say) could carry planted data-bh-ref attributes that would catch a
+            # ref which is merely stale in the real document.
+            origin = _origin(frame.url)
+            if origin and origin != main_origin:
+                continue
+            locator = frame.locator(selector).first
+            with contextlib.suppress(Exception):
+                if await locator.count():
+                    return locator
+        raise ValueError(_stale_ref_message(ref))

@@ -8,10 +8,12 @@ enforced here: ``use_profile(require=[...])`` and any unsupported operation retu
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import functools
 import inspect
 import sys
+import time
 from dataclasses import asdict, replace
 from typing import Any
 
@@ -101,9 +103,85 @@ def _snapshot_dict(snap: Snapshot) -> dict[str, Any]:
 
 
 _FIND_LIMIT = 50
+_WAIT_FOR_MAX_S = 30.0
 
 
-def _find_dict(snap: Snapshot, query: str) -> dict[str, Any]:
+async def wait_for_text(
+    backend: Backend, text: str | None = None, timeout_s: float = 20.0
+) -> dict[str, Any]:
+    """Re-snapshot until an element's name/value contains ``text`` or the timeout passes.
+
+    Without ``text``, waits for whatever appears next: new elements (by role and name) that were
+    not in the first snapshot. That covers "click, then wait for the result" when the agent can't
+    know the result's wording. Uses the snapshot, so it sees open shadow roots and frames too.
+    """
+    timeout_s = max(0.5, min(float(timeout_s), _WAIT_FOR_MAX_S))
+    if not (text or "").strip():
+        return await _wait_for_new_content(backend, timeout_s)
+    needle = text.strip().lower()
+    start = time.monotonic()
+    hits: dict[str, Any] = {"matches": 0, "text": "", "truncated": False}
+    in_page_text = False
+    while True:
+        try:
+            # Names and values only: a role word like "button" must not count as the text.
+            hits = _find_dict(await backend.snapshot(), text, match_roles=False)
+            # Text past an element's 200-character name is only in the page text.
+            in_page_text = not hits["matches"] and needle in (await backend.read_text()).lower()
+        except Exception:  # noqa: BLE001 - e.g. the page is mid-navigation; try again
+            hits, in_page_text = {"matches": 0, "text": "", "truncated": False}, False
+        found = bool(hits["matches"]) or in_page_text
+        if found or time.monotonic() - start >= timeout_s:
+            out = {
+                "found": found,
+                "waited_s": round(time.monotonic() - start, 1),
+                **{k: hits[k] for k in ("matches", "text", "truncated")},
+            }
+            if in_page_text:
+                out["note"] = "found in the page text; use find() or snapshot() for a ref"
+            return out
+        await asyncio.sleep(0.5)
+
+
+async def _wait_for_new_content(backend: Backend, timeout_s: float) -> dict[str, Any]:
+    from browserhitch.snapshot import render_nodes_text
+
+    def keys(snap: Snapshot) -> set[tuple[str, str]]:
+        return {(n.role, n.name) for n in snap.nodes}
+
+    start = time.monotonic()
+    seen: set[tuple[str, str]] | None = None
+    while True:
+        try:
+            snap = await backend.snapshot()
+            if seen is None:
+                seen = keys(snap)
+            else:
+                new = [n for n in snap.nodes if (n.role, n.name) not in seen and n.name]
+                if new:
+                    shown = tuple(replace(n, depth=0) for n in new[:_FIND_LIMIT])
+                    return {
+                        "found": True,
+                        "waited_s": round(time.monotonic() - start, 1),
+                        "matches": len(new),
+                        "text": render_nodes_text(shown),
+                        "truncated": len(new) > _FIND_LIMIT,
+                        "note": "new content since the wait began",
+                    }
+        except Exception:  # noqa: BLE001 - e.g. the page is mid-navigation; try again
+            pass
+        if time.monotonic() - start >= timeout_s:
+            return {
+                "found": False,
+                "waited_s": round(time.monotonic() - start, 1),
+                "matches": 0,
+                "text": "",
+                "truncated": False,
+            }
+        await asyncio.sleep(0.5)
+
+
+def _find_dict(snap: Snapshot, query: str, match_roles: bool = True) -> dict[str, Any]:
     """Elements whose name, value or role contains ``query`` (case-insensitive)."""
     from browserhitch.snapshot import render_nodes_text
 
@@ -111,7 +189,8 @@ def _find_dict(snap: Snapshot, query: str) -> dict[str, Any]:
     hits = [
         n
         for n in snap.nodes
-        if q and (q in n.name.lower() or q in (n.value or "").lower() or q == n.role)
+        if q
+        and (q in n.name.lower() or q in (n.value or "").lower() or (match_roles and q == n.role))
     ]
     shown = tuple(hits[:_FIND_LIMIT])
     return {
@@ -293,6 +372,33 @@ def build_server(*, close_on_disconnect: bool = True, **settings: Any):  # -> Fa
         """Select an option value in the combobox/select with the given ref."""
         await session.require_backend().select(ref, value)
         return {"ok": True}
+
+    @mcp.tool()
+    @guarded
+    async def hover(ref: str) -> dict:
+        """Move the pointer over an element, revealing hover-only menus, captions or tooltips.
+        Snapshot again afterwards to see what appeared."""
+        await session.require_backend().hover(ref)
+        return {"ok": True}
+
+    @mcp.tool()
+    @guarded
+    async def scroll(ref: str | None = None, direction: str = "down", amount: float = 1.0) -> dict:
+        """Scroll down or up by `amount` screens. With a ref, scrolls the scrollable box that
+        contains that element (e.g. a list or chat pane); without one, scrolls the page. Use it to
+        load lazy or infinite-scroll content, then snapshot again."""
+        if direction not in ("down", "up"):
+            raise ValueError("direction must be 'down' or 'up'")
+        return await session.require_backend().scroll(ref, direction, amount)
+
+    @mcp.tool()
+    @guarded
+    async def wait_for(text: str | None = None, timeout_s: float = 20.0) -> dict:
+        """Wait for content that loads late (after a click or a request; up to 20 s by default).
+        With text, waits until that text appears. Without text, waits for whatever new content
+        appears next (use this when you don't know the result's wording). Returns the elements
+        with refs, or found=false after the timeout. Like find(), it re-issues refs."""
+        return await wait_for_text(session.require_backend(), text, timeout_s)
 
     @mcp.tool()
     @guarded

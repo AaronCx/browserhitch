@@ -20,6 +20,11 @@ identically across every backend. You observe with `snapshot`, then act on the r
    On a long page the snapshot keeps clickable and on-screen elements and ends with
    `[N more elements not shown…]`: use **`find(text)`** to get the ref of anything else.
    `find()` re-issues refs just like `snapshot()`: only use refs from the latest of the two.
+   Dynamic pages: content that loads late → **`wait_for(text)`**, or **`wait_for()`** with no
+   text to get whatever appears next when you don't know its wording (it re-snapshots, so use its
+   refs); lazy or infinite lists → **`scroll(ref?, "down")`** then snapshot; hover-only menus or
+   captions → **`hover(ref)`** then snapshot. Content in open shadow roots and same-origin frames
+   is in the snapshot like any other element.
 4. **`snapshot()` again** to observe the result. Refs are re-issued each snapshot and **go stale
    after a navigation** — always re-snapshot after `goto`/`click`-that-navigates/`back`.
 

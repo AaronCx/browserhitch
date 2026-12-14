@@ -22,7 +22,7 @@ import pytest_asyncio
 from browserhitch.backends.base import Backend
 from browserhitch.backends.factory import create_backend
 from browserhitch.capabilities import UnsupportedCapability, assert_capabilities
-from browserhitch.models import Snapshot
+from browserhitch.models import BackendType, Snapshot
 
 from .registry import BackendSpec, backend_specs
 
@@ -337,3 +337,94 @@ def _node(snap: Snapshot, ref: str):
         if node.ref == ref:
             return node
     raise AssertionError(f"ref {ref!r} not found in snapshot:\n{snap.text}")
+
+
+# ---- dynamic pages: shadow DOM, frames, late content, lazy scroll, hover, hidden text --------
+async def _open_dynamic(app: tuple[Started, str]) -> Backend:
+    started, base = app
+    await started.backend.goto(f"{base}/dynamic.html")
+    return started.backend
+
+
+@pytest.mark.asyncio
+async def test_shadow_dom_and_iframe_content_visible_and_clickable(app) -> None:
+    if app[0].spec.backend_type is BackendType.SAFARI:
+        pytest.skip(
+            "safari resolves refs with WebDriver CSS lookups, which don't reach shadow roots or "
+            "frames; its snapshot shows that content but it can't act on it yet"
+        )
+    be = await _open_dynamic(app)
+    snap = await be.snapshot()
+    names = [n.name for n in snap.nodes]
+    assert any("Shadow text inside the card" in n for n in names), snap.text
+    assert any("Frame text inside the iframe" in n for n in names), snap.text
+
+    await be.click(_find_ref(snap, "button", "shadow action"))
+    assert "Shadow clicked." in await be.read_text()
+
+    await be.click(_find_ref(await be.snapshot(), "button", "frame action"))
+    assert "Frame clicked." in await be.read_text()
+
+
+@pytest.mark.asyncio
+async def test_wait_for_sees_content_that_arrives_after_load(app) -> None:
+    from browserhitch.mcp_server import wait_for_text
+
+    be = await _open_dynamic(app)
+    found = await wait_for_text(be, "Late content arrived", timeout_s=10)
+    assert found["found"] and "@e" in found["text"], found
+    missing = await wait_for_text(be, "text that never appears", timeout_s=1)
+    assert missing["found"] is False
+
+
+@pytest.mark.asyncio
+async def test_scroll_loads_lazy_rows_and_they_are_actionable(app) -> None:
+    be = await _open_dynamic(app)
+    try:
+        row = _find_ref(await be.snapshot(), "clickable", "lazy item 1")
+        for _ in range(8):
+            if any(n.name == "Lazy item 30" for n in (await be.snapshot()).nodes):
+                break
+            await be.scroll(row, "down", 2)
+    except UnsupportedCapability:
+        pytest.skip("backend cannot scroll")
+    target = _find_ref(await be.snapshot(), "clickable", "lazy item 30")
+    await be.click(target)
+    assert "Picked lazy item 30." in await be.read_text()
+
+
+@pytest.mark.asyncio
+async def test_hover_reveals_hidden_caption(app) -> None:
+    be = await _open_dynamic(app)
+    snap = await be.snapshot()
+    assert not any("Hover caption" in n.name for n in snap.nodes)
+    try:
+        await be.hover(_find_ref(snap, "text", "avatar"))
+    except UnsupportedCapability:
+        pytest.skip("backend cannot hover")
+    assert any("Hover caption: Ada" in n.name for n in (await be.snapshot()).nodes)
+
+
+@pytest.mark.asyncio
+async def test_invisible_injection_text_is_not_offered(app) -> None:
+    be = await _open_dynamic(app)
+    snap = await be.snapshot()
+    assert not any("INJECTION" in n.name for n in snap.nodes), snap.text
+
+
+@pytest.mark.asyncio
+async def test_visible_styling_tricks_are_not_mistaken_for_hidden_text(app) -> None:
+    """Gradient text, icon/image links, display:contents, off-screen reveal-on-scroll content and
+    a popover placed above its anchor are all visible to a person, so they must stay."""
+    be = await _open_dynamic(app)
+    names = " | ".join(n.name for n in (await be.snapshot()).nodes)
+    for expected in (
+        "Gradient hero heading",
+        "Star icon link",
+        "Logo image link",
+        "Display contents link",
+        "Popover above anchor",
+        "Revealed later link",
+    ):
+        assert expected in names, f"{expected!r} missing from: {names}"
+    assert "INJECTION" not in names
