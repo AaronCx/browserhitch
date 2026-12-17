@@ -212,6 +212,7 @@ class _Osascript:
             except TimeoutError:
                 code, out, err = 124, "", "timed out"
             data = base64.b64decode(out) if code == 0 and out else b""
+            # lastgate-ignore-next-line: a file path, not a secret
             who = "sshd-keygen-wrapper (/usr/libexec/sshd-keygen-wrapper)"
         else:
             tmp = f"/tmp/bh-shot-{os.getpid()}.png"

@@ -287,6 +287,7 @@ class ExtensionAttachBackend(Backend):
             await self._call("policy", policy=[action, text])
             self._sent_policy = self._dialog_policy
         await self._exec(
+            # lastgate-ignore-next-line: builds page JavaScript, not a secret
             f"{_EXT_DIALOG_SHIM_JS}; window.__bhPolicy = {json.dumps([action, text])}; true"
         )
 

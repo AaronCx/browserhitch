@@ -1,0 +1,6 @@
+# LastGate pre-flight config (merged over LastGate's defaults).
+version: 1
+
+# Test fixtures use made-up pairing/bearer tokens on purpose; keep them out of the secret scan.
+allow:
+  - "tests/**"
