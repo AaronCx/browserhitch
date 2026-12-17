@@ -8,8 +8,8 @@ browserhitch is **not an agent**. It contains **zero LLM calls** — the agent i
 keeps it model-agnostic, free to run, and off any metered API.
 
 Its reason to exist is the **unifying identity/profile manager**: one place that names and manages
-real-session Chromium profiles, fresh-session Playwright engines, and stealth identities, with a
-single agent-facing contract that behaves *identically* across all of them — enforced by a
+your real, logged-in browsers (Chrome/Edge/Brave, Safari, Firefox/Zen), fresh-session Playwright
+engines, and stealth identities, with a single agent-facing contract that behaves *identically* across all of them — enforced by a
 [parity test suite](tests/contract/) every backend must pass.
 
 ## The contract
@@ -45,8 +45,9 @@ or the scrolling box around `ref`), and `hover(ref)` reveals hover-only menus. T
 open shadow roots and same-origin frames (cross-origin frames are out of reach of page script),
 and it leaves out text a person can't see: zero-size or transparent text, visually hidden clips,
 content parked off the page, and anything inside hidden containers. Hidden prompt-injection
-text and honeypot fields use exactly those tricks. The Safari backend shows shadow/frame content
-but cannot act on it yet, and it does not implement `hover` or `scroll` (it refuses them).
+text and honeypot fields use exactly those tricks. The fresh `safari` backend (safaridriver) shows
+shadow/frame content but cannot act on it yet, and it does not implement `hover` or `scroll` (it
+refuses them); `safari_attach` does all three.
 
 ## Backends
 
@@ -149,8 +150,10 @@ uv sync --extra stealth       # Camoufox; then: uv run camoufox fetch
 uv sync --extra camoucat      # Camoucat; then: uv run camoucat fetch
 uv sync --extra patchright    # Patchright; then: uv run patchright install chromium
 uv sync --extra nodriver      # Nodriver; needs a locally installed Chrome
-uv sync --extra safari        # Selenium (macOS Safari)
+uv sync --extra safari        # Selenium (the fresh `safari` backend)
 ```
+
+The attach backends (`chromium_attach`, `safari_attach`, `extension_attach`) need no extras.
 
 ## Use it from Claude Code
 
@@ -247,22 +250,26 @@ A Mac Mini is **monitor-less, not headless** — macOS keeps WindowServer runnin
 login session, so headful Chrome and visible-window Safari render and are drivable *as long as that
 session is logged in*.
 
-- **`chromium_attach` and `safari` need a live console GUI session.** Enable **auto-login** (System
+- **`chromium_attach`, `safari_attach` and `safari` need a live console GUI session.** Enable
+  **auto-login** (System
   Settings → Users & Groups → Automatically log in as …) so the Aqua session survives reboots and
   the agent can attach unattended. Without it, a reboot drops to the login window and these backends
   break until someone logs in.
 - `playwright_launch` (headless) and Camoufox `headless="virtual"` do **not** need the console
   session and work over pure SSH.
 
-To use `chromium_attach`, launch the browser yourself with a debug port, then attach:
+To act as you in Chrome, turn on the `chrome://inspect/#remote-debugging` toggle once and use a
+profile with `browser = "chrome"` (see [Acting as you](#acting-as-you-in-your-real-browser)). To
+drive a separate Chrome profile instead, start it with a debug port and attach by `cdp_url`:
 
 ```bash
-open -a 'Google Chrome' --args --remote-debugging-port=9222
+open -a 'Google Chrome' --args --remote-debugging-port=9222 --user-data-dir="$HOME/chrome-agent"
 browserhitch open --profile work-chrome https://news.ycombinator.com
 ```
 
-For Safari (V2): `safaridriver --enable` once (sudo), then Safari → Develop → **Allow Remote
-Automation**, then run Safari tests with `BROWSERHITCH_TEST_SAFARI=1`.
+For your real Safari, use `safari_attach` (setup above). For the fresh `safari` backend:
+`safaridriver --enable` once (sudo), then Safari → Develop → **Allow Remote Automation**, then run
+its tests with `BROWSERHITCH_TEST_SAFARI=1`.
 
 ## Running on Windows
 

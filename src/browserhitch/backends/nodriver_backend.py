@@ -260,6 +260,7 @@ class NodriverBackend(Backend):
         """The dialog shim call for the current policy, under this session's hidden key."""
         key = self.__dict__.setdefault("_dialog_key", "bh-" + secrets.token_hex(8))
         policy = json.dumps(list(self._dialog_policy))
+        # lastgate-ignore-next-line: builds page JavaScript, not a secret
         return f"({DIALOG_SHIM_JS.strip()})({json.dumps(key)}, {policy})"
 
     async def _watch_dialogs(self, tab: Any) -> None:

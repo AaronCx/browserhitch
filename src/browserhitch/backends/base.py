@@ -220,6 +220,7 @@ _HANDOFF_JS = r"""
     bar.setAttribute('role', 'alert');
     bar.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:2147483647;display:flex;'
       + 'gap:12px;align-items:center;padding:10px 16px;background:#1f2937;color:#fff;'
+      // lastgate-ignore-next-line: CSS, not a secret
       + 'font:15px/1.4 system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.3)';
     const msg = document.createElement('span');
     msg.style.flex = '1';
