@@ -140,6 +140,7 @@ class _Osascript:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
+            limit=64 * 2**20,  # a screenshot reply is one long base64 line
         )
 
     async def run(self, script: str, timeout: float = 45.0) -> str:

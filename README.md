@@ -74,6 +74,9 @@ own tabs.
   then Settings ▸ Developer ▸ *Allow JavaScript from Apple Events*. macOS asks once to let
   Terminal (or `sshd`, for `ssh_host`) control Safari. The agent works in a Safari window of its
   own, and `caffeinate` keeps the Mac awake while it does (a sleeping Mac can't be reached).
+  Screenshots need Screen Recording permission for the app running browserhitch; without it,
+  `screenshot` fails with an error naming the permission. Uploads aren't possible from page
+  script, so `safari_attach` declares them unsupported.
 - **Firefox / Zen** (`extension_attach`): install the bridge extension and paste the pairing
   token (see [`extension/firefox/README.md`](extension/firefox/README.md)).
 
@@ -288,6 +291,17 @@ uv run pytest -q          # contract suite drives real browsers; skips backends 
 The [contract/parity suite](tests/contract/) is the spine: every backend runs the identical suite
 and must pass identically. Two highest-priority guarantees: **ref stability** and **no silent
 degradation**.
+
+The real-browser backends join the suite when you point it at one:
+
+- `BROWSERHITCH_TEST_ZEN="C:\Program Files\Zen Browser\zen.exe"` (any Firefox-family
+  executable) runs `extension_attach`: the browser is launched headless with the bridge
+  extension as a temporary add-on via `npx web-ext`.
+- `BROWSERHITCH_TEST_SAFARI_SSH=you@your-mac` runs `safari_attach` against that Mac's real
+  Safari: the fixture pages are copied over and served on the Mac's own localhost, and the
+  agent opens a Safari window of its own there.
+- `chromium_attach` runs both ways automatically, by `cdp_url` and by `DevToolsActivePort`,
+  against a test Chromium.
 
 ## License
 
