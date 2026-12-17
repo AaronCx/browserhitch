@@ -93,9 +93,9 @@ ssh_host = "me@my-mac"           # e.g. a Tailscale name or address
 backend = "extension_attach"
 # port = 8932
 
-# --- Safari (V2 stretch) — macOS-only, fresh automation session, never your real Safari ---
+# --- A fresh automation Safari (safaridriver), never your real one: for that, use safari_attach above ---
 
-[profiles.real-safari]
+[profiles.fresh-safari]
 backend = "safari"
 # capabilities().real_session is forced False here regardless of config.
 # Safari requires a visible window; it cannot run headless.

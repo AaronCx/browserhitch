@@ -53,12 +53,12 @@ refuses them); `safari_attach` does all three.
 
 | Backend | "Act as me"? | Notes |
 |---|---|---|
+| `chromium_attach` | ✅ **your real session** | *Your* running Chrome/Edge/Brave over CDP (`browser = "chrome"`, Chrome 144+ toggle), or one started with a debugging port (`cdp_url`). |
+| `safari_attach` | ✅ **your real session** | *Your* running Safari through AppleScript `do JavaScript`, on the Mac or over SSH (`ssh_host`). |
+| `extension_attach` | ✅ **your real session** | *Your* running Firefox / Zen through the browserhitch bridge extension ([`extension/firefox`](extension/firefox/)). |
 | `playwright_launch` | ❌ fresh | Chromium / Firefox / WebKit, engine-selectable. Headless; works over pure SSH. |
-| `chromium_attach` | ✅ **real session** | *Your* running Chrome/Edge/Brave over CDP (`browser = "chrome"`, Chrome 144+ toggle), or one started with a debugging port (`cdp_url`). |
-| `safari_attach` | ✅ **real session** | *Your* running Safari through AppleScript `do JavaScript`, on the Mac or over SSH (`ssh_host`). |
-| `extension_attach` | ✅ **real session** | *Your* running Firefox / Zen through the browserhitch bridge extension ([`extension/firefox`](extension/firefox/)). |
 | `stealth` | ❌ fresh identity | Camoufox (primary, fingerprinted), Camoucat (Camoufox's successor), Patchright (undetected Chromium), Nodriver (real Chrome over raw CDP, no WebDriver/Playwright), or invisible_playwright (self-contained hedge). |
-| `safari` | ❌ fresh | Real desktop Safari via safaridriver. macOS-only, visible window, single session (V2). |
+| `safari` | ❌ fresh | A separate, clean automation Safari via safaridriver (Apple only lets it start empty). For *your* Safari, use `safari_attach`. |
 
 ### Acting as you in your real browser
 

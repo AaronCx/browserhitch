@@ -13,7 +13,7 @@ from browserhitch.models import BackendType, Profile
 
 def test_safari_capabilities_encode_its_limits() -> None:
     caps = capabilities_for_profile(
-        Profile(name="real-safari", backend=BackendType.SAFARI, headless=False)
+        Profile(name="fresh-safari", backend=BackendType.SAFARI, headless=False)
     )
     # safaridriver spawns an isolated automation session — never your real, signed-in Safari.
     assert caps.real_session is False

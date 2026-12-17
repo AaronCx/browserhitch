@@ -40,8 +40,10 @@ Other tools: `goto`, `back`, `forward`, `reload`, `read_text`, `page_info`, `tab
 
 ## Capability rules (read these — they prevent bad decisions)
 
-- **If the task needs a logged-in session, use a `chromium_attach` profile. No other backend has
-  the user's cookies.** `playwright_launch`, `stealth`, and `safari` are always *fresh* sessions.
+- **If the task needs a logged-in session, use an attach profile: `chromium_attach`
+  (Chrome/Edge/Brave), `safari_attach` (Safari), or `extension_attach` (Firefox/Zen). No other
+  backend has the user's cookies.** `playwright_launch`, `stealth`, and `safari` are always
+  *fresh* sessions.
 - **`safari` profiles are always fresh sessions** (safaridriver can't attach to the user's real
   Safari). For the real one use a `safari_attach` profile. The attach profiles
   (`chromium_attach`, `safari_attach`, `extension_attach`) work only in tabs they open, plus
