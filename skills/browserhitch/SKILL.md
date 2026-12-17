@@ -1,6 +1,6 @@
 ---
 name: browserhitch
-description: Drive a browser through the browserhitch MCP server — fresh launches, your real logged-in Chromium (act-as-me), stealth identities, or Safari — behind one ref-based snapshot contract. Use when a task needs to read or act on a web page, especially one that needs your logged-in session.
+description: Drive a browser through the browserhitch MCP server — fresh launches, your real logged-in Chrome/Edge/Brave, Safari or Firefox/Zen (act-as-me), stealth identities, or a fresh Safari — behind one ref-based snapshot contract. Use when a task needs to read or act on a web page, especially one that needs your logged-in session.
 ---
 
 # browserhitch
@@ -20,6 +20,13 @@ identically across every backend. You observe with `snapshot`, then act on the r
    On a long page the snapshot keeps clickable and on-screen elements and ends with
    `[N more elements not shown…]`: use **`find(text)`** to get the ref of anything else.
    `find()` re-issues refs just like `snapshot()`: only use refs from the latest of the two.
+   More tools: **`scroll_until(text, ref?)`** keeps scrolling a page or list until text appears
+   (infinite scroll, long or virtualized lists); **`dialogs(action?)`** shows alert/confirm/prompt
+   pop-ups and, with `action="accept"` *before* the step that opens one, accepts confirms
+   (they are dismissed by default); **`upload(ref, paths)`** fills a file input, only from the
+   configured `upload_dirs`; **`ask_human(message)`** hands a step only a person should do
+   (login, 2FA, captcha, payment) to the person at the visible browser and waits for Done.
+   Action results include `dialogs` when one appeared.
    Dynamic pages: content that loads late → **`wait_for(text)`**, or **`wait_for()`** with no
    text to get whatever appears next when you don't know its wording (it re-snapshots, so use its
    refs); lazy or infinite lists → **`scroll(ref?, "down")`** then snapshot; hover-only menus or
@@ -35,13 +42,15 @@ Other tools: `goto`, `back`, `forward`, `reload`, `read_text`, `page_info`, `tab
 
 - **If the task needs a logged-in session, use a `chromium_attach` profile. No other backend has
   the user's cookies.** `playwright_launch`, `stealth`, and `safari` are always *fresh* sessions.
-- **Safari profiles are always fresh sessions** — safaridriver cannot attach to the user's real
-  Safari, by Apple's design.
+- **`safari` profiles are always fresh sessions** (safaridriver can't attach to the user's real
+  Safari). For the real one use a `safari_attach` profile. The attach profiles
+  (`chromium_attach`, `safari_attach`, `extension_attach`) work only in tabs they open, plus
+  popups those open; they never read or drive the user's own tabs.
 - The bridge **never silently degrades**. If you request something a backend can't truthfully do,
   you get `{"error": "unsupported_capability", "capability": ..., "hint": ...}`. Read the hint and
   switch profiles rather than working around it.
 - A few capabilities to expect in `capabilities()`: `real_session` (true only for
-  `chromium_attach`), `stealth`, `js_eval`, `annotated_screenshots` (chromium only), and
+  the attach backends), `stealth`, `js_eval`, `annotated_screenshots` (chromium only), and
   `history_nav` (false for the Camoufox stealth engine — use `goto` instead of `back`/`forward`).
 - Stealth engines: `camoufox` / `camoucat` (patched Firefox with a generated fingerprint),
   `patchright` (Chromium with the automation leaks removed — pick it for Chromium-only sites),

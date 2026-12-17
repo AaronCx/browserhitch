@@ -57,6 +57,9 @@ class Config:
     snapshot_max_chars: int
     profiles: dict[str, Profile]
     source: Path | None = None
+    # Folders the agent may upload files from (upload tool). Empty = uploads refused: a page
+    # could otherwise talk the agent into uploading, say, ~/.ssh keys.
+    upload_dirs: tuple[str, ...] = ()
 
     def get(self, name: str) -> Profile:
         try:
@@ -104,6 +107,10 @@ def load_config(path: str | os.PathLike[str] | None = None) -> Config:
     if not isinstance(snapshot_max_chars, int) or snapshot_max_chars <= 0:
         raise ProfileError("defaults.snapshot_max_chars must be a positive integer")
 
+    upload_dirs = defaults.get("upload_dirs", [])
+    if not isinstance(upload_dirs, list) or not all(isinstance(d, str) for d in upload_dirs):
+        raise ProfileError("defaults.upload_dirs must be a list of folder paths")
+
     raw_profiles = raw.get("profiles", {})
     if not isinstance(raw_profiles, dict):
         raise ProfileError("[profiles] must be a table of named profiles")
@@ -128,6 +135,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> Config:
         snapshot_max_chars=snapshot_max_chars,
         profiles=profiles,
         source=cfg_path,
+        upload_dirs=tuple(upload_dirs),
     )
 
 
@@ -147,7 +155,16 @@ def _parse_profile(name: str, table: dict[str, Any]) -> Profile:
     # Default headless is True except for Safari, which physically cannot be headless, and for
     # stealth, where headless is the strongest bot tell (in the bench, headless Chromium engines
     # failed all 7 detectors and the same engines headed passed 6-7 of 7).
-    headless = table.get("headless", backend not in (BackendType.SAFARI, BackendType.STEALTH))
+    headless = table.get(
+        "headless",
+        backend
+        not in (
+            BackendType.SAFARI,
+            BackendType.SAFARI_ATTACH,
+            BackendType.EXTENSION_ATTACH,
+            BackendType.STEALTH,
+        ),
+    )
     real_session = table.get("real_session")
 
     extra = {k: v for k, v in table.items() if k not in _KNOWN_PROFILE_KEYS}
@@ -172,11 +189,13 @@ def _parse_profile(name: str, table: dict[str, Any]) -> Profile:
 
 def _validate_profile(p: Profile) -> None:
     """Per-backend validation. Rejects anything that would mislead the agent."""
-    # The honesty rule: real_session may only be truthy on chromium_attach.
-    if p.real_session_override and p.backend is not BackendType.CHROMIUM_ATTACH:
+    # The honesty rule: real_session may only be truthy on an attach backend.
+    attach = (BackendType.CHROMIUM_ATTACH, BackendType.SAFARI_ATTACH, BackendType.EXTENSION_ATTACH)
+    if p.real_session_override and p.backend not in attach:
         raise ProfileError(
-            f"profile {p.name!r}: real_session = true is only valid for a chromium_attach "
-            f"backend; {p.backend.value} can never have your logged-in session."
+            f"profile {p.name!r}: real_session = true is only valid for an attach backend "
+            f"(chromium_attach, safari_attach, extension_attach); {p.backend.value} can never "
+            f"have your logged-in session."
         )
 
     if p.backend is BackendType.PLAYWRIGHT_LAUNCH:
@@ -199,10 +218,18 @@ def _validate_profile(p: Profile) -> None:
         _reject_headless_virtual(p)
 
     elif p.backend is BackendType.CHROMIUM_ATTACH:
-        if not p.cdp_url:
+        from browserhitch.attach_discovery import KNOWN_BROWSERS
+
+        browser = p.extra.get("browser")
+        if browser is not None and browser not in KNOWN_BROWSERS:
             raise ProfileError(
-                f"profile {p.name!r}: chromium_attach requires 'cdp_url' "
-                f"(e.g. http://127.0.0.1:9222)"
+                f"profile {p.name!r}: unknown browser {browser!r} "
+                f"(valid: {', '.join(sorted(KNOWN_BROWSERS))})"
+            )
+        if not (p.cdp_url or browser or p.user_data_dir):
+            raise ProfileError(
+                f"profile {p.name!r}: chromium_attach needs 'browser' (attach to your running "
+                f"{'/'.join(KNOWN_BROWSERS)}) or 'cdp_url' (e.g. http://127.0.0.1:9222)"
             )
         _reject_headless_virtual(p)
 
@@ -221,6 +248,21 @@ def _validate_profile(p: Profile) -> None:
             raise ProfileError(
                 f'profile {p.name!r}: stealth headless must be true, false, or "virtual"'
             )
+
+    elif p.backend is BackendType.SAFARI_ATTACH:
+        if p.headless is True:
+            raise ProfileError(
+                f"profile {p.name!r}: safari_attach drives your visible Safari; "
+                f"it is never headless"
+            )
+        host = p.extra.get("ssh_host")
+        if host is not None and not isinstance(host, str):
+            raise ProfileError(f"profile {p.name!r}: ssh_host must be a string like 'user@host'")
+
+    elif p.backend is BackendType.EXTENSION_ATTACH:
+        port = p.extra.get("port", 8932)
+        if not isinstance(port, int) or not 0 < port < 65536:
+            raise ProfileError(f"profile {p.name!r}: port must be a TCP port number")
 
     elif p.backend is BackendType.SAFARI:
         # Safari is macOS-only and never headless; enforced in capabilities() and preflight.

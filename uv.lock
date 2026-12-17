@@ -90,6 +90,7 @@ source = { editable = "." }
 dependencies = [
     { name = "mcp" },
     { name = "playwright" },
+    { name = "websockets" },
 ]
 
 [package.optional-dependencies]
@@ -125,6 +126,7 @@ requires-dist = [
     { name = "patchright", marker = "extra == 'patchright'", specifier = ">=1.64" },
     { name = "playwright", specifier = ">=1.49" },
     { name = "selenium", marker = "extra == 'safari'", specifier = ">=4.20" },
+    { name = "websockets", specifier = ">=12" },
 ]
 provides-extras = ["stealth", "safari", "camoucat", "patchright", "nodriver"]
 

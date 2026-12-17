@@ -19,6 +19,8 @@ class BackendType(StrEnum):
     CHROMIUM_ATTACH = "chromium_attach"
     STEALTH = "stealth"
     SAFARI = "safari"
+    SAFARI_ATTACH = "safari_attach"
+    EXTENSION_ATTACH = "extension_attach"
 
 
 # Engines that ``playwright_launch`` can drive directly.

@@ -118,17 +118,17 @@ def test_check_consistency_rejects_headless_safari() -> None:
         bad.check_consistency()
 
 
-def test_check_consistency_rejects_real_session_off_chromium() -> None:
+def test_check_consistency_rejects_real_session_off_the_attach_engines() -> None:
     bad = Capabilities(
         real_session=True,
         stealth=False,
         headless=True,
         annotated_screenshots=False,
         js_eval=True,
-        cross_engine="firefox",
+        cross_engine="webkit",
         concurrent_sessions=1,
     )
-    with pytest.raises(ValueError, match="only honest for the Chromium"):
+    with pytest.raises(ValueError, match="only honest for the attach backends"):
         bad.check_consistency()
 
 
@@ -141,8 +141,18 @@ def test_assert_capabilities_raises_structured_error() -> None:
         "error": "unsupported_capability",
         "capability": "real_session",
         "backend": "playwright_launch",
-        "hint": "use a chromium_attach profile for logged-in sessions",
+        "hint": (
+            "use an attach profile for logged-in sessions: chromium_attach (Chrome/Edge/Brave), "
+            "safari_attach, or extension_attach (Firefox/Zen)"
+        ),
     }
+
+
+def test_safari_attach_is_a_visible_real_session() -> None:
+    caps = capabilities_for_profile(_profile(BackendType.SAFARI_ATTACH, headless=False))
+    caps.check_consistency()
+    assert caps.real_session is True and caps.headless is False
+    assert caps.cross_engine == "safari" and caps.concurrent_sessions == 1
 
 
 def test_assert_capabilities_passes_when_present() -> None:

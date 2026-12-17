@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>browserhitch bridge</title>
+    <style>
+      body { font: 14px/1.4 system-ui, sans-serif; margin: 12px; min-width: 300px; }
+      label { display: block; margin: 8px 0 2px; font-weight: 600; }
+      input { width: 100%; box-sizing: border-box; padding: 5px; }
+      button { margin-top: 10px; padding: 6px 12px; }
+      .muted { color: #666; font-size: 12px; }
+      #state { margin-top: 8px; }
+    </style>
+  </head>
+  <body>
+    <p class="muted">Pair with browserhitch: paste the token it printed (profile <code>extension_attach</code>).
+      The agent only works in tabs it opens itself.</p>
+    <label for="token">Pairing token</label>
+    <input id="token" type="password" autocomplete="off" />
+    <label for="port">Port</label>
+    <input id="port" type="number" min="1" max="65535" />
+    <button id="save">Save</button>
+    <div id="state" class="muted"></div>
+    <script src="config.js"></script>
+    <script src="options.js"></script>
+  </body>
+</html>

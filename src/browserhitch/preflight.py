@@ -71,6 +71,18 @@ def preflight(config: Config) -> list[Check]:
             checks.append(_check_chromium_attach(name, profile))
         elif profile.backend is BackendType.STEALTH:
             checks.append(_check_stealth(name, profile.engine, profile.headless))
+        elif profile.backend is BackendType.EXTENSION_ATTACH:
+            from browserhitch.backends.extension_attach import TOKEN_FILE
+
+            paired = profile.extra.get("token") or TOKEN_FILE.exists()
+            note = "" if paired else f" (a pairing token is created at {TOKEN_FILE} on first use)"
+            checks.append(
+                Check(
+                    name, True, f"waits for the browserhitch bridge extension in Firefox/Zen{note}"
+                )
+            )
+        elif profile.backend is BackendType.SAFARI_ATTACH:
+            checks.append(_check_safari_attach(name, profile))
         elif profile.backend is BackendType.SAFARI:
             checks.append(_check_safari(name))
     return checks
@@ -105,6 +117,24 @@ def _check_stealth(name: str, engine: str | None, headless: bool | str = False) 
     return Check(name, True, detail)
 
 
+def _check_safari_attach(name: str, profile) -> Check:  # noqa: ANN001 - a Profile
+    """Not probed (that would touch the user's Safari); say what it needs."""
+    import platform
+
+    host = profile.extra.get("ssh_host")
+    if not host and platform.system() != "Darwin":
+        return Check(
+            name, False, "safari_attach needs macOS, or ssh_host = 'user@mac' to drive a Mac"
+        )
+    where = f"over SSH ({host})" if host else "on this Mac"
+    return Check(
+        name,
+        True,
+        f"drives your Safari {where}; needs Safari > Settings > Developer > "
+        "'Allow JavaScript from Apple Events' — checked on start",
+    )
+
+
 def _check_safari(name: str) -> Check:
     """Safari preconditions. We never auto-enable; we print the exact steps (build spec §9)."""
     import platform
@@ -122,7 +152,29 @@ def _check_safari(name: str) -> Check:
 
 
 def _check_chromium_attach(name: str, profile) -> Check:  # noqa: ANN001 - profile is a Profile
-    """Probe the CDP endpoint with a real /json/version handshake (not just an open port)."""
+    """Probe the CDP endpoint with a real /json/version handshake (not just an open port).
+
+    For the user's running browser (``browser`` / ``user_data_dir``), only check that it has
+    written its DevToolsActivePort: connecting would make the browser show its permission prompt
+    every time preflight runs.
+    """
+    if not profile.cdp_url:
+        from browserhitch.attach_discovery import (
+            AttachNotEnabled,
+            discover_ws_endpoint,
+        )
+
+        browser = profile.extra.get("browser")
+        try:
+            endpoint = discover_ws_endpoint(browser, profile.user_data_dir)
+        except AttachNotEnabled as exc:
+            return Check(name, False, str(exc))
+        return Check(
+            name,
+            True,
+            f"remote debugging is on ({endpoint}); the browser will ask "
+            "you to allow the connection",
+        )
     import json
     import urllib.request
 

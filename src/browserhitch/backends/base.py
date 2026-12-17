@@ -12,6 +12,8 @@ abstraction honest:
 
 from __future__ import annotations
 
+import contextlib
+import json
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -81,7 +83,11 @@ class Backend(ABC):
         raise UnsupportedCapability("hover", self.name, "this backend cannot hover; try click")
 
     async def scroll(
-        self, ref: str | None = None, direction: str = "down", amount: float = 1.0
+        self,
+        ref: str | None = None,
+        direction: str = "down",
+        amount: float = 1.0,
+        sticky: bool = False,
     ) -> dict[str, Any]:
         """Scroll the page, or the scrollable container around ``ref``, by ``amount`` screens.
 
@@ -91,6 +97,69 @@ class Backend(ABC):
         raise UnsupportedCapability(
             "scroll", self.name, "this backend cannot scroll; try press('PageDown')"
         )
+
+    async def upload(self, ref: str, paths: list[str]) -> None:
+        """Set the files of an <input type=file> (paths already vetted by the caller)."""
+        raise UnsupportedCapability("upload", self.name, "this backend cannot upload files")
+
+    # ------------------------------------------------------------------- dialogs
+    # alert/confirm/prompt dialogs block the page. Backends that can see them answer them by the
+    # current policy and log them here; the agent reads the log after each action. Confirms and
+    # prompts are dismissed unless the agent opts in: accepting "Delete everything?" should be a
+    # deliberate choice.
+    _dialog_policy: tuple[str, str | None] = ("dismiss", None)
+
+    def set_dialog_policy(self, action: str, prompt_text: str | None = None) -> None:
+        if action not in ("accept", "dismiss"):
+            raise ValueError("action must be 'accept' or 'dismiss'")
+        self._dialog_policy = (action, prompt_text)
+
+    def _log_dialog(self, kind: str, message: str, handled: str) -> None:
+        log = self.__dict__.setdefault("_dialog_log", [])
+        log.append({"type": kind, "message": message[:500], "handled": handled})
+        del log[:-20]
+
+    def pop_dialogs(self) -> list[dict[str, str]]:
+        """Dialogs seen since the last call (oldest first)."""
+        log = self.__dict__.get("_dialog_log", [])
+        out, log[:] = list(log), []
+        return out
+
+    # ----------------------------------------------------------------- hand-off
+    async def handoff(self, message: str, timeout_s: float = 300.0) -> dict[str, Any]:
+        """Show the user a banner in the visible browser and wait until they click Done.
+
+        For steps only a person should do: logging in, 2FA, a captcha. Refused for headless
+        sessions (nobody can see the banner). Re-injects the banner if the page navigates.
+        """
+        import asyncio
+        import time
+
+        profile = getattr(self, "_profile", None)
+        if profile is not None and profile.headless and self.name != "chromium_attach":
+            raise UnsupportedCapability(
+                "headed", self.name, "use a visible (headless = false) or attached profile"
+            )
+        start = time.monotonic()
+        while time.monotonic() - start < timeout_s:
+            try:
+                state = await self.eval_js(_HANDOFF_JS.replace("__MSG__", _js_string(message)))
+            except Exception:  # noqa: BLE001 - page navigating; try again shortly
+                state = None
+            if state == "done":
+                with contextlib.suppress(Exception):
+                    await self.eval_js(_HANDOFF_REMOVE_JS)
+                info = await self.page_info()
+                return {
+                    "done": True,
+                    "waited_s": round(time.monotonic() - start, 1),
+                    "url": info.url,
+                    "title": info.title,
+                }
+            await asyncio.sleep(1.0)
+        with contextlib.suppress(Exception):
+            await self.eval_js(_HANDOFF_REMOVE_JS)
+        return {"done": False, "waited_s": round(time.monotonic() - start, 1)}
 
     # ----------------------------------------------------- escape hatches / optional
     @abstractmethod
@@ -135,3 +204,38 @@ class Backend(ABC):
 
     async def __aexit__(self, *exc: object) -> None:
         await self.stop()
+
+
+def _js_string(text: str) -> str:
+    return json.dumps(text)
+
+
+# Shows (or keeps showing) the hand-off banner; returns "done" once the user clicked Done.
+_HANDOFF_JS = r"""
+() => {
+  if (window.__bhHandoffDone) return 'done';
+  if (!document.getElementById('__bh_handoff')) {
+    const bar = document.createElement('div');
+    bar.id = '__bh_handoff';
+    bar.setAttribute('role', 'alert');
+    bar.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:2147483647;display:flex;'
+      + 'gap:12px;align-items:center;padding:10px 16px;background:#1f2937;color:#fff;'
+      + 'font:15px/1.4 system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.3)';
+    const msg = document.createElement('span');
+    msg.style.flex = '1';
+    msg.textContent = 'Your AI agent is waiting for you: ' + __MSG__;
+    const btn = document.createElement('button');
+    btn.textContent = 'Done, continue';
+    btn.style.cssText = 'padding:6px 14px;border:0;border-radius:6px;background:#22c55e;'
+      + 'color:#000;font-weight:600;cursor:pointer';
+    btn.addEventListener('click', () => { window.__bhHandoffDone = true; bar.remove(); });
+    bar.append(msg, btn);
+    (document.body || document.documentElement).appendChild(bar);
+  }
+  return 'waiting';
+}
+"""
+_HANDOFF_REMOVE_JS = (
+    "() => { const b = document.getElementById('__bh_handoff'); if (b) b.remove();"
+    " delete window.__bhHandoffDone; return true; }"
+)

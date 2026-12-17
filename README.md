@@ -53,9 +53,48 @@ but cannot act on it yet, and it does not implement `hover` or `scroll` (it refu
 | Backend | "Act as me"? | Notes |
 |---|---|---|
 | `playwright_launch` | ❌ fresh | Chromium / Firefox / WebKit, engine-selectable. Headless; works over pure SSH. |
-| `chromium_attach` | ✅ **real session** | Attaches over CDP to *your* logged-in Chrome/Brave/Edge. The only backend with your cookies. |
+| `chromium_attach` | ✅ **real session** | *Your* running Chrome/Edge/Brave over CDP (`browser = "chrome"`, Chrome 144+ toggle), or one started with a debugging port (`cdp_url`). |
+| `safari_attach` | ✅ **real session** | *Your* running Safari through AppleScript `do JavaScript`, on the Mac or over SSH (`ssh_host`). |
+| `extension_attach` | ✅ **real session** | *Your* running Firefox / Zen through the browserhitch bridge extension ([`extension/firefox`](extension/firefox/)). |
 | `stealth` | ❌ fresh identity | Camoufox (primary, fingerprinted), Camoucat (Camoufox's successor), Patchright (undetected Chromium), Nodriver (real Chrome over raw CDP, no WebDriver/Playwright), or invisible_playwright (self-contained hedge). |
 | `safari` | ❌ fresh | Real desktop Safari via safaridriver. macOS-only, visible window, single session (V2). |
+
+### Acting as you in your real browser
+
+The three attach backends drive the browser you already use, with your cookies and logins, and
+each works **only in tabs it opens** (plus popups those tabs open). It never reads or drives your
+own tabs.
+
+- **Chrome / Edge / Brave** (`chromium_attach`, `browser = "chrome"`): turn on remote debugging
+  once at `chrome://inspect/#remote-debugging` (Chrome 144+; `edge://`, `brave://`). browserhitch
+  reads the `DevToolsActivePort` file the browser writes in its profile folder and connects; the
+  browser asks you to **Allow** the connection. (Since Chrome 136, `--remote-debugging-port` is
+  ignored on your default profile, so that route needs a separate profile.)
+- **Safari** (`safari_attach`): Safari ▸ Settings ▸ Advanced ▸ *Show features for web developers*,
+  then Settings ▸ Developer ▸ *Allow JavaScript from Apple Events*. macOS asks once to let
+  Terminal (or `sshd`, for `ssh_host`) control Safari. The agent works in a Safari window of its
+  own, and `caffeinate` keeps the Mac awake while it does (a sleeping Mac can't be reached).
+  Screenshots need Screen Recording permission for the app running browserhitch; without it,
+  `screenshot` fails with an error naming the permission. Uploads aren't possible from page
+  script, so `safari_attach` declares them unsupported.
+- **Firefox / Zen** (`extension_attach`): install the bridge extension and paste the pairing
+  token (see [`extension/firefox/README.md`](extension/firefox/README.md)).
+
+Safari and the extension act through page script, so their input is synthetic (`isTrusted` is
+false) and CSS `:hover` styles don't apply; the extension can still upload files. Both replace
+`alert`/`confirm`/`prompt` in agent tabs so they can't stall a session, but a dialog a page opens
+while it is still loading can beat that (in Safari it then waits for someone to answer it).
+
+### Tools beyond the basics
+
+- `scroll_until(text, ref?)` keeps scrolling the page, or a list box, until text appears
+  (infinite scroll, long or virtualized lists).
+- `dialogs(action?)` lists the `alert`/`confirm`/`prompt` dialogs that appeared, and sets how
+  later ones are answered: confirms and prompts are dismissed unless you set `accept` before the
+  step that opens them. Action results include `dialogs` whenever one appeared.
+- `upload(ref, paths)` fills a file input, only from the configured `upload_dirs`.
+- `ask_human(message)` shows a banner in the visible browser and waits until the person clicks
+  **Done**, for logins, 2FA, captchas, or payments.
 
 ### Stealth engines
 
@@ -85,7 +124,7 @@ do, it gets a **structured refusal**, never a silent substitute:
 
 ```json
 {"error": "unsupported_capability", "capability": "real_session",
- "backend": "playwright_launch", "hint": "use a chromium_attach profile for logged-in sessions"}
+ "backend": "playwright_launch", "hint": "use an attach profile for logged-in sessions: chromium_attach (Chrome/Edge/Brave), safari_attach, or extension_attach (Firefox/Zen)"}
 ```
 
 This is the whole point: an agent that asks for your real session and is handed a fresh one would
@@ -154,8 +193,15 @@ Then point the client at the URL. For LM Studio, in `~/.lmstudio/mcp.json`:
 ```
 
 Start the server at login so it is always there (on Windows, a hidden launcher in the Startup
-folder works). Anything that can reach the port can drive the browser, so keep the default
-`127.0.0.1` bind.
+folder works). Anything that can reach the port can drive the browser, including a real,
+logged-in session, so keep the default `127.0.0.1` bind and set a token:
+
+```bash
+browserhitch-mcp --http --token-file ~/.config/browserhitch/http-token   # or --token / BROWSERHITCH_TOKEN
+```
+
+Requests then need `Authorization: Bearer <token>`; in LM Studio's `mcp.json` add
+`"headers": { "Authorization": "Bearer <token>" }` next to `"url"`.
 
 ## CLI (the thin tester)
 
@@ -183,6 +229,10 @@ Copy [`browserhitch.example.toml`](browserhitch.example.toml) to
 params + persistence + identity)*. Config keys never silently override a hard capability — e.g.
 `real_session = true` is **rejected at load time** on any non-attach backend, and `persistent =
 true` requires a `user_data_dir`.
+
+Uploads are off until you list the folders the `upload` tool may take files from:
+`[defaults] upload_dirs = ["~/Downloads/agent-uploads"]`. Paths are resolved (symlinks
+followed) and must land inside one of them.
 
 For stealth profiles, `fingerprint_os` maps to the engine's OS spoofing; `fingerprint_seed` is
 **reserved** — the pinned Camoufox (0.4.x) exposes no deterministic-seed parameter yet, so a seed
@@ -218,10 +268,10 @@ Automation**, then run Safari tests with `BROWSERHITCH_TEST_SAFARI=1`.
 
 browserhitch is tested on Windows 11 as well:
 
-- **Your real browser (`chromium_attach`)**: start Chrome with a debugging port and a separate
-  profile. Recent Chrome versions refuse remote debugging on the default profile:
-  `& "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir="$env:LOCALAPPDATA\chrome-agent"`.
-  The `launch_hint` values in the example config are macOS commands.
+- **Your real browser (`chromium_attach`)**: use `browser = "chrome"` (or `"edge"`) and the
+  `chrome://inspect/#remote-debugging` toggle. To use a separate profile instead, start Chrome
+  with `--remote-debugging-port=9222 --user-data-dir="$env:LOCALAPPDATA\chrome-agent"` and set
+  `cdp_url`. The `launch_hint` values in the example config are macOS commands.
 - **`uv run` / `uv sync` fail with "being used by another process"** while any client (Claude
   Code, Codex, …) has the MCP server running: Windows locks `browserhitch-mcp.exe`. Close those
   clients first, or use `uv run --no-sync` for tests.
@@ -241,6 +291,17 @@ uv run pytest -q          # contract suite drives real browsers; skips backends 
 The [contract/parity suite](tests/contract/) is the spine: every backend runs the identical suite
 and must pass identically. Two highest-priority guarantees: **ref stability** and **no silent
 degradation**.
+
+The real-browser backends join the suite when you point it at one:
+
+- `BROWSERHITCH_TEST_ZEN="C:\Program Files\Zen Browser\zen.exe"` (any Firefox-family
+  executable) runs `extension_attach`: the browser is launched headless with the bridge
+  extension as a temporary add-on via `npx web-ext`.
+- `BROWSERHITCH_TEST_SAFARI_SSH=you@your-mac` runs `safari_attach` against that Mac's real
+  Safari: the fixture pages are copied over and served on the Mac's own localhost, and the
+  agent opens a Safari window of its own there.
+- `chromium_attach` runs both ways automatically, by `cdp_url` and by `DevToolsActivePort`,
+  against a test Chromium.
 
 ## License
 

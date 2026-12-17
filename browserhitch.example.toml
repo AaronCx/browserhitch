@@ -2,11 +2,14 @@
 #
 # A profile is a named binding of (backend + connection params + persistence + identity).
 # Config keys never silently override a hard capability: e.g. `real_session = true` is only
-# accepted on a chromium_attach profile and is rejected at load time anywhere else.
+# accepted on an attach profile (chromium_attach, safari_attach, extension_attach) and is rejected
+# at load time anywhere else.
 
 [defaults]
 profile = "scratch"
 snapshot_max_chars = 8000        # keep the agent's context lean
+# Folders the upload tool may take files from. Uploads are refused until you list at least one.
+# upload_dirs = ["~/Downloads/agent-uploads"]
 
 # --- Fresh Playwright launches (work over pure SSH; no GUI session needed) ---------------
 
@@ -27,14 +30,21 @@ engine = "webkit"
 persistent = false
 
 # --- Attach to your real, logged-in Chromium-family browser ("act as me") ----------------
-# Launch the browser yourself with a remote-debugging port, then attach. This is the ONLY
-# backend that has your real cookies/session.
+# Launch the browser yourself with a remote-debugging port, then attach. The attach backends
+# (this one, safari_attach, extension_attach) are the only ones with your real cookies/session.
 
 [profiles.work-chrome]
 backend = "chromium_attach"
 cdp_url = "http://127.0.0.1:9222"
 # Surfaced to you by preflight if the endpoint is unreachable:
 launch_hint = "open -a 'Google Chrome' --args --remote-debugging-port=9222"
+
+# Attach to your normal, already-running browser (Chrome/Edge/Brave 144+): turn on remote
+# debugging once at chrome://inspect/#remote-debugging (edge://, brave://) and click Allow when the
+# browser asks. The agent works only in tabs it opens.
+[profiles.my-chrome]
+backend = "chromium_attach"
+browser = "chrome"               # or "edge", "brave"
 
 [profiles.personal-brave]
 backend = "chromium_attach"
@@ -64,6 +74,24 @@ backend = "stealth"
 engine = "nodriver"              # real Chrome over raw CDP: no WebDriver, no Runtime.enable
 headless = false                 # headless Chrome is easier to detect; a window will open
 # browser_executable_path = "C:/Program Files/Google/Chrome/Application/chrome.exe"
+
+# --- Your real Safari (macOS): Safari > Settings > Developer > "Allow JavaScript from Apple Events".
+# Runs on the Mac, or from another machine over SSH with ssh_host. The agent uses a Safari window of its own.
+
+[profiles.my-safari]
+backend = "safari_attach"
+
+[profiles.mac-safari]
+backend = "safari_attach"
+ssh_host = "me@my-mac"           # e.g. a Tailscale name or address
+
+# --- Your real Firefox / Zen, through the browserhitch bridge extension (extension/firefox).
+# On first use browserhitch creates a pairing token in ~/.config/browserhitch/extension-token;
+# paste it into the extension's settings. The agent works only in tabs it opens.
+
+[profiles.my-zen]
+backend = "extension_attach"
+# port = 8932
 
 # --- Safari (V2 stretch) — macOS-only, fresh automation session, never your real Safari ---
 

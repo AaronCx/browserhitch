@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Tools Fixture</title></head>
+  <body>
+    <h1>Tools Fixture</h1>
+    <p id="status">Ready.</p>
+    <button id="alert" onclick="alert('Saved!'); setStatus('after alert')">Show alert</button>
+    <button id="confirm" onclick="setStatus('confirm: ' + confirm('Delete everything?'))">Ask confirm</button>
+    <button id="prompt" onclick="setStatus('prompt: ' + prompt('Your name?', 'anon'))">Ask prompt</button>
+    <label for="file">Attachment</label>
+    <input id="file" type="file" onchange="setStatus('file: ' + (this.files[0] ? this.files[0].name : 'none'))" />
+    <script>
+      function setStatus(t) { document.getElementById('status').textContent = t; }
+    </script>
+  </body>
+</html>

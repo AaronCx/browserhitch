@@ -69,11 +69,26 @@ _ENV_NOT_READY = (
 
 
 @pytest_asyncio.fixture
-async def started(spec: BackendSpec, cdp_endpoint: str | None) -> AsyncIterator[Started]:
+async def started(
+    spec: BackendSpec,
+    cdp_endpoint: str | None,
+    cdp_user_data_dir: str | None,
+    request: pytest.FixtureRequest,
+) -> AsyncIterator[Started]:
     cdp_url = cdp_endpoint if spec.needs_cdp else None
     if spec.needs_cdp and not cdp_url:
         pytest.skip(f"{spec.id}: no CDP endpoint available")
-    profile = spec.make_profile(cdp_url)
+    extra = None
+    if spec.needs_extension:
+        extra = request.getfixturevalue("zen_extension")
+        if not extra:
+            pytest.skip(f"{spec.id}: no browser with the bridge extension available")
+    if spec.needs_safari_remote:
+        remote = request.getfixturevalue("safari_remote")
+        if not remote:
+            pytest.skip(f"{spec.id}: no Mac configured")
+        extra = {"ssh_host": remote["ssh_host"]}
+    profile = spec.make_profile(cdp_url, cdp_user_data_dir, extra)
     backend = create_backend(profile)
     try:
         await backend.start(profile)
@@ -90,9 +105,14 @@ async def started(spec: BackendSpec, cdp_endpoint: str | None) -> AsyncIterator[
 
 
 @pytest_asyncio.fixture
-async def app(started: Started, fixture_server: str) -> AsyncIterator[tuple[Started, str]]:
-    await started.backend.goto(f"{fixture_server}/index.html")
-    yield started, fixture_server
+async def app(
+    started: Started, fixture_server: str, request: pytest.FixtureRequest
+) -> AsyncIterator[tuple[Started, str]]:
+    base = fixture_server
+    if started.spec.needs_safari_remote:  # the Mac's Safari can't reach this machine's localhost
+        base = request.getfixturevalue("safari_remote")["base"]
+    await started.backend.goto(f"{base}/index.html")
+    yield started, base
 
 
 # ---- #1 navigation -----------------------------------------------------------------------
@@ -267,9 +287,10 @@ async def test_capabilities_consistent(started: Started) -> None:
     assert caps.real_session is started.spec.expect_real_session
     assert caps.stealth is started.spec.expect_stealth
     assert caps.headless is started.spec.expect_headless
-    # The cardinal invariant: only the chromium attach backend may claim a real session.
+    # The cardinal invariant: only an attach backend (the user's own running browser) may claim
+    # a real session.
     if caps.real_session:
-        assert started.backend.name == "chromium_attach"
+        assert started.backend.name in {"chromium_attach", "safari_attach", "extension_attach"}
 
 
 # ---- optional ops exercised + operation-level honesty ------------------------------------
@@ -428,3 +449,96 @@ async def test_visible_styling_tricks_are_not_mistaken_for_hidden_text(app) -> N
     ):
         assert expected in names, f"{expected!r} missing from: {names}"
     assert "INJECTION" not in names
+
+
+# ---- dialogs, upload, scroll_until, hand-off, own tabs ------------------------------------
+async def _open_tools(app: tuple[Started, str]) -> Backend:
+    started, base = app
+    await started.backend.goto(f"{base}/tools.html")
+    return started.backend
+
+
+@pytest.mark.asyncio
+async def test_dialogs_are_answered_by_policy_and_reported(app) -> None:
+    be = await _open_tools(app)
+    if app[0].spec.backend_type is BackendType.SAFARI:
+        pytest.skip("safari backend does not intercept dialogs yet")
+    snap = await be.snapshot()
+    await be.click(_find_ref(snap, "button", "show alert"))
+    assert "after alert" in await be.read_text()
+    await be.click(_find_ref(await be.snapshot(), "button", "ask confirm"))
+    assert "confirm: false" in await be.read_text()  # confirms are dismissed by default
+    seen = be.pop_dialogs()
+    assert [(d["type"], d["handled"]) for d in seen] == [
+        ("alert", "accepted"),
+        ("confirm", "dismissed"),
+    ], seen
+    assert seen[1]["message"] == "Delete everything?"
+
+    be.set_dialog_policy("accept", "Ada")
+    await be.click(_find_ref(await be.snapshot(), "button", "ask confirm"))
+    assert "confirm: true" in await be.read_text()
+    await be.click(_find_ref(await be.snapshot(), "button", "ask prompt"))
+    assert "prompt: Ada" in await be.read_text()
+
+
+@pytest.mark.asyncio
+async def test_upload_sets_a_file_input(app, tmp_path) -> None:
+    be = await _open_tools(app)
+    doc = tmp_path / "report.txt"
+    doc.write_text("hello")
+    try:
+        await be.upload(_find_ref(await be.snapshot(), "textbox", "attachment"), [str(doc)])
+    except UnsupportedCapability:
+        pytest.skip("backend cannot upload")
+    assert "file: report.txt" in await be.read_text()
+
+
+@pytest.mark.asyncio
+async def test_scroll_until_finds_lazy_content(app) -> None:
+    from browserhitch.mcp_server import scroll_until_text
+
+    be = await _open_dynamic(app)
+    row = _find_ref(await be.snapshot(), "clickable", "lazy item 1")
+    try:
+        found = await scroll_until_text(be, "Lazy item 45", ref=row, amount=2)
+    except UnsupportedCapability:
+        pytest.skip("backend cannot scroll")
+    assert found["found"], found
+    await be.click(_find_ref(await be.snapshot(), "clickable", "lazy item 45"))
+    assert "Picked lazy item 45." in await be.read_text()
+
+
+@pytest.mark.asyncio
+async def test_handoff_waits_for_the_person_and_refuses_headless(app) -> None:
+    from dataclasses import replace
+
+    be = await _open_tools(app)
+    if be._profile.headless and app[0].spec.backend_type is not BackendType.CHROMIUM_ATTACH:
+        with pytest.raises(UnsupportedCapability):
+            await be.handoff("log in please", timeout_s=2)
+        be._profile = replace(be._profile, headless=False)  # act as if the window were visible
+
+    async def person_clicks_done() -> None:
+        await asyncio.sleep(2)
+        await be.eval_js("() => document.querySelector('#__bh_handoff button').click()")
+
+    clicker = asyncio.create_task(person_clicks_done())
+    result = await be.handoff("log in please", timeout_s=20)
+    await clicker
+    assert result["done"] is True and result["url"].endswith("tools.html"), result
+    assert await be.eval_js("() => !document.getElementById('__bh_handoff')")
+
+
+@pytest.mark.asyncio
+async def test_attach_works_only_in_its_own_tabs(app) -> None:
+    started, base = app
+    if started.spec.backend_type is not BackendType.CHROMIUM_ATTACH:
+        pytest.skip("own-tabs rule is for real-session (attach) backends")
+    be = started.backend
+    user_tab = next(p for p in be._context.pages if p not in be._tabs.values())  # pre-existing
+    before = user_tab.url
+    tabs = await be.tabs()
+    assert len(tabs) == 1 and tabs[0].active  # only the agent's own tab is listed
+    await be.goto(f"{base}/page2.html")
+    assert user_tab.url == before  # the user's tab was never driven
