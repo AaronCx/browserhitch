@@ -77,3 +77,56 @@ async def test_wait_for_without_text_returns_whatever_appears_next() -> None:
 async def test_wait_for_with_text_does_not_match_role_names() -> None:
     found = await mcp_server.wait_for_text(_GrowingBackend(), "button", timeout_s=0.5)
     assert found["found"] is False  # "button" is a role here, not text on the page
+
+
+def test_upload_paths_must_be_inside_allowed_folders(tmp_path) -> None:
+    allowed = tmp_path / "uploads"
+    allowed.mkdir()
+    ok = allowed / "a.txt"
+    ok.write_text("x")
+    secret = tmp_path / "id_ed25519"
+    secret.write_text("key")
+    assert mcp_server.vet_upload_paths([str(ok)], (str(allowed),)) == [str(ok.resolve())]
+    with pytest.raises(ValueError, match="outside the allowed"):
+        mcp_server.vet_upload_paths([str(secret)], (str(allowed),))
+    with pytest.raises(ValueError, match="outside the allowed"):
+        mcp_server.vet_upload_paths([str(allowed / ".." / "id_ed25519")], (str(allowed),))
+    with pytest.raises(ValueError, match="uploads are off"):
+        mcp_server.vet_upload_paths([str(ok)], ())
+
+
+@pytest.mark.asyncio
+async def test_http_bearer_token_middleware() -> None:
+    seen = []
+
+    async def app(scope, receive, send):  # noqa: ANN001
+        seen.append(scope["path"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    guard = mcp_server.BearerTokenMiddleware(app, "s3cret")
+
+    async def call(headers):  # noqa: ANN001, ANN202
+        sent = []
+
+        async def send(msg):  # noqa: ANN001
+            sent.append(msg)
+
+        await guard({"type": "http", "path": "/mcp", "headers": headers}, None, send)
+        return sent[0]["status"]
+
+    assert await call([]) == 401
+    assert await call([(b"authorization", b"Bearer wrong")]) == 401
+    assert await call([(b"authorization", b"Bearer s3cret")]) == 200
+    assert seen == ["/mcp"]
+
+
+def test_http_refuses_an_empty_token(tmp_path, monkeypatch, capsys) -> None:
+    from browserhitch.mcp_server import main
+
+    empty = tmp_path / "token"
+    empty.write_text("\n", "utf-8")
+    assert main(["--http", "--token-file", str(empty)]) == 2
+    monkeypatch.setenv("BROWSERHITCH_TOKEN", "")
+    assert main(["--http"]) == 2
+    assert "refusing to serve without auth" in capsys.readouterr().err

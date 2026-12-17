@@ -225,15 +225,28 @@ class PlaywrightLaunchBackend(Backend):
         await (await self._resolve(ref)).select_option(value)
         await self._settle_dom(self._page())
 
+    async def upload(self, ref: str, paths: list[str]) -> None:
+        await (await self._resolve(ref)).set_input_files(paths)
+        await self._settle_dom(self._page())
+
     async def hover(self, ref: str) -> None:
         await (await self._resolve(ref)).hover()
         await self._settle_dom(self._page())
 
     async def scroll(
-        self, ref: str | None = None, direction: str = "down", amount: float = 1.0
+        self,
+        ref: str | None = None,
+        direction: str = "down",
+        amount: float = 1.0,
+        sticky: bool = False,
     ) -> dict[str, Any]:
         page = self._page()
-        arg = {"id": normalize_ref(ref) if ref else None, "direction": direction, "amount": amount}
+        arg = {
+            "id": normalize_ref(ref) if ref else None,
+            "direction": direction,
+            "amount": amount,
+            "sticky": sticky,
+        }
         count = "() => document.getElementsByTagName('*').length"
         before = await page.evaluate(count)
         result = await page.evaluate(SCROLL_JS, arg)
@@ -271,7 +284,7 @@ class PlaywrightLaunchBackend(Backend):
     async def tabs(self) -> list[TabInfo]:
         self._reconcile_tabs()
         result: list[TabInfo] = []
-        for tab_id, page in self._tabs.items():
+        for tab_id, page in list(self._tabs.items()):  # popups may register mid-loop
             try:
                 title = await page.title()
             except Exception:  # noqa: BLE001 - a closing page should not break listing
@@ -323,7 +336,30 @@ class PlaywrightLaunchBackend(Backend):
         self._tabs[tab_id] = page
         if activate:
             self._active_id = tab_id
+        page.on("dialog", self._on_dialog)
         return tab_id
+
+    async def _on_dialog(self, dialog) -> None:  # noqa: ANN001 - a Playwright Dialog
+        """Answer alert/confirm/prompt/beforeunload by the dialog policy, and log it.
+
+        Without a handler Playwright silently dismisses every dialog and the agent never knows.
+        Alerts and leave-page prompts are accepted (dismissing them only blocks the page);
+        confirms and prompts follow the policy, which defaults to dismiss.
+        """
+        action, prompt_text = self._dialog_policy
+        if dialog.type in ("alert", "beforeunload"):
+            action = "accept"
+        with contextlib.suppress(Exception):
+            if action == "accept":
+                if dialog.type == "prompt" and prompt_text is not None:
+                    await dialog.accept(prompt_text)
+                else:
+                    await dialog.accept()
+            else:
+                await dialog.dismiss()
+        self._log_dialog(
+            dialog.type, dialog.message, "accepted" if action == "accept" else "dismissed"
+        )
 
     def _reconcile_tabs(self) -> None:
         """Adopt pages opened by the site (e.g. target=_blank) and drop closed ones.

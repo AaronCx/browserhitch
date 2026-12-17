@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from browserhitch.backends.base import Backend
 from browserhitch.backends.chromium_attach import ChromiumAttachBackend
+from browserhitch.backends.extension_attach import ExtensionAttachBackend
 from browserhitch.backends.playwright_launch import PlaywrightLaunchBackend
 from browserhitch.backends.safari import SafariBackend
+from browserhitch.backends.safari_attach import SafariAttachBackend
 from browserhitch.backends.stealth import StealthBackend
 from browserhitch.models import BackendType, Profile
 
@@ -21,6 +23,8 @@ _BACKENDS = {
     BackendType.CHROMIUM_ATTACH: ChromiumAttachBackend,
     BackendType.STEALTH: StealthBackend,
     BackendType.SAFARI: SafariBackend,
+    BackendType.SAFARI_ATTACH: SafariAttachBackend,
+    BackendType.EXTENSION_ATTACH: ExtensionAttachBackend,
 }
 
 

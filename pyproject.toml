@@ -20,6 +20,7 @@ classifiers = [
 dependencies = [
     "mcp>=1.2",
     "playwright>=1.49",
+    "websockets>=12",
 ]
 
 [project.scripts]

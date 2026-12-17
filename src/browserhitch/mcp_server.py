@@ -12,9 +12,11 @@ import asyncio
 import contextlib
 import functools
 import inspect
+import os
 import sys
 import time
 from dataclasses import asdict, replace
+from pathlib import Path
 from typing import Any
 
 from browserhitch.backends.base import Backend
@@ -104,6 +106,68 @@ def _snapshot_dict(snap: Snapshot) -> dict[str, Any]:
 
 _FIND_LIMIT = 50
 _WAIT_FOR_MAX_S = 30.0
+_SCROLL_UNTIL_MAX = 200
+
+
+def _ok(backend: Backend) -> dict[str, Any]:
+    """An action's result, plus any alert/confirm/prompt the action triggered."""
+    dialogs = backend.pop_dialogs()
+    return {"ok": True, "dialogs": dialogs} if dialogs else {"ok": True}
+
+
+def vet_upload_paths(paths: list[str], upload_dirs: tuple[str, ...]) -> list[str]:
+    """Resolve upload paths and require each to be an existing file inside an allowed folder."""
+    if not upload_dirs:
+        raise ValueError(
+            "uploads are off: list the folders the agent may upload from in "
+            'browserhitch.toml, e.g. [defaults] upload_dirs = ["~/Downloads/agent-uploads"]'
+        )
+    roots = [Path(d).expanduser().resolve() for d in upload_dirs]
+    out = []
+    for raw in paths:
+        path = Path(raw).expanduser().resolve()
+        if not any(path == r or r in path.parents for r in roots):
+            allowed = ", ".join(upload_dirs)
+            raise ValueError(f"{raw!r} is outside the allowed upload folders ({allowed})")
+        if not path.is_file():
+            raise ValueError(f"{raw!r} is not an existing file")
+        out.append(str(path))
+    return out
+
+
+async def scroll_until_text(
+    backend: Backend,
+    text: str,
+    ref: str | None = None,
+    direction: str = "down",
+    max_scrolls: int = 40,
+    amount: float = 1.0,
+) -> dict[str, Any]:
+    """Scroll (the page, or the box around ``ref``) until ``text`` is on the page or the end.
+
+    For infinite scroll and virtualized lists, where a model tends to give up after a few
+    scrolls. Later scrolls reuse the box the first one picked, so a ref to a row that gets
+    re-rendered still works.
+    """
+    max_scrolls = max(1, min(int(max_scrolls), _SCROLL_UNTIL_MAX))
+    scrolls = 0
+    last: dict[str, Any] = {}
+    while True:
+        hits = _find_dict(await backend.snapshot(), text, match_roles=False)
+        if hits["matches"]:
+            return {
+                "found": True,
+                "scrolls": scrolls,
+                **{k: hits[k] for k in ("matches", "text", "truncated")},
+            }
+        if scrolls >= max_scrolls:
+            return {"found": False, "scrolls": scrolls, "reason": "max_scrolls reached"}
+        last = await backend.scroll(
+            ref if scrolls == 0 else None, direction, amount, sticky=scrolls > 0
+        )
+        scrolls += 1
+        if last.get("at_end") and not last.get("scrolled_px") and not last.get("new_elements"):
+            return {"found": False, "scrolls": scrolls, "reason": "reached the end"}
 
 
 async def wait_for_text(
@@ -342,44 +406,50 @@ def build_server(*, close_on_disconnect: bool = True, **settings: Any):  # -> Fa
     @guarded
     async def click(ref: str) -> dict:
         """Click the element with the given snapshot ref."""
-        await session.require_backend().click(ref)
-        return {"ok": True}
+        backend = session.require_backend()
+        await backend.click(ref)
+        return _ok(backend)
 
     @mcp.tool(name="type")
     @guarded
     async def type_(ref: str, text: str) -> dict:
         """Type text into the element with the given ref (appends keystrokes)."""
-        await session.require_backend().type(ref, text)
-        return {"ok": True}
+        backend = session.require_backend()
+        await backend.type(ref, text)
+        return _ok(backend)
 
     @mcp.tool(name="fill")
     @guarded
     async def fill(ref: str, text: str) -> dict:
         """Fill the element with the given ref (clears then sets the value)."""
-        await session.require_backend().fill(ref, text)
-        return {"ok": True}
+        backend = session.require_backend()
+        await backend.fill(ref, text)
+        return _ok(backend)
 
     @mcp.tool(name="press")
     @guarded
     async def press(keys: str) -> dict:
         """Press a key or chord (e.g. 'Enter', 'Control+A') on the focused element."""
-        await session.require_backend().press(keys)
-        return {"ok": True}
+        backend = session.require_backend()
+        await backend.press(keys)
+        return _ok(backend)
 
     @mcp.tool(name="select")
     @guarded
     async def select(ref: str, value: str) -> dict:
         """Select an option value in the combobox/select with the given ref."""
-        await session.require_backend().select(ref, value)
-        return {"ok": True}
+        backend = session.require_backend()
+        await backend.select(ref, value)
+        return _ok(backend)
 
     @mcp.tool()
     @guarded
     async def hover(ref: str) -> dict:
         """Move the pointer over an element, revealing hover-only menus, captions or tooltips.
         Snapshot again afterwards to see what appeared."""
-        await session.require_backend().hover(ref)
-        return {"ok": True}
+        backend = session.require_backend()
+        await backend.hover(ref)
+        return _ok(backend)
 
     @mcp.tool()
     @guarded
@@ -399,6 +469,54 @@ def build_server(*, close_on_disconnect: bool = True, **settings: Any):  # -> Fa
         appears next (use this when you don't know the result's wording). Returns the elements
         with refs, or found=false after the timeout. Like find(), it re-issues refs."""
         return await wait_for_text(session.require_backend(), text, timeout_s)
+
+    @mcp.tool()
+    @guarded
+    async def scroll_until(
+        text: str,
+        ref: str | None = None,
+        direction: str = "down",
+        max_scrolls: int = 40,
+        amount: float = 1.0,
+    ) -> dict:
+        """Keep scrolling (the page, or the list/box containing ref) until text appears or the end
+        is reached. Use it for infinite scroll and long or virtualized lists instead of scrolling
+        by hand. Returns the matching elements with refs."""
+        if direction not in ("down", "up"):
+            raise ValueError("direction must be 'down' or 'up'")
+        return await scroll_until_text(
+            session.require_backend(), text, ref, direction, max_scrolls, amount
+        )
+
+    @mcp.tool()
+    @guarded
+    async def dialogs(action: str | None = None, prompt_text: str | None = None) -> dict:
+        """See and control page pop-ups (alert/confirm/prompt). Alerts are always accepted;
+        confirms and prompts are dismissed unless you set action='accept' (with prompt_text for a
+        prompt) BEFORE the step that opens them. Returns the policy and recent dialogs."""
+        backend = session.require_backend()
+        if action is not None:
+            backend.set_dialog_policy(action, prompt_text)
+        policy, text = backend._dialog_policy
+        return {"policy": policy, "prompt_text": text, "recent": backend.pop_dialogs()}
+
+    @mcp.tool()
+    @guarded
+    async def upload(ref: str, paths: list[str]) -> dict:
+        """Attach files to a file input (<input type=file>) by ref. Only files inside the folders
+        configured as upload_dirs are allowed."""
+        backend = session.require_backend()
+        await backend.upload(ref, vet_upload_paths(paths, session.config().upload_dirs))
+        return _ok(backend)
+
+    @mcp.tool()
+    @guarded
+    async def ask_human(message: str, timeout_s: float = 300.0) -> dict:
+        """Hand control to the person at the browser for a step only they should do (log in,
+        2FA, a captcha, a payment). Shows a banner with your message in the visible browser and
+        waits until they click Done (or the timeout). Not available for headless sessions."""
+        timeout_s = max(5.0, min(float(timeout_s), 1800.0))
+        return await session.require_backend().handoff(message, timeout_s)
 
     @mcp.tool()
     @guarded
@@ -447,6 +565,43 @@ def build_server(*, close_on_disconnect: bool = True, **settings: Any):  # -> Fa
     return mcp
 
 
+class BearerTokenMiddleware:
+    """ASGI wrapper that rejects HTTP requests without ``Authorization: Bearer <token>``.
+
+    Over HTTP any local program could otherwise drive the browser, including a real, logged-in
+    session. The token is compared in constant time.
+    """
+
+    def __init__(self, app: Any, token: str) -> None:
+        self._app = app
+        self._token = token.encode()
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            import hmac
+
+            header = dict(scope.get("headers") or []).get(b"authorization", b"")
+            if not hmac.compare_digest(header, b"Bearer " + self._token):
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 401,
+                        "headers": [
+                            (b"content-type", b"application/json"),
+                            (b"www-authenticate", b"Bearer"),
+                        ],
+                    }
+                )
+                await send(
+                    {
+                        "type": "http.response.body",
+                        "body": b'{"error": "unauthorized: bearer token required"}',
+                    }
+                )
+                return
+        await self._app(scope, receive, send)
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
@@ -459,7 +614,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--host", default="127.0.0.1", help="HTTP bind address (default: local)")
     parser.add_argument("--port", type=int, default=8931, help="HTTP port (default: 8931)")
+    parser.add_argument(
+        "--token",
+        help="HTTP: require 'Authorization: Bearer <token>' (or set BROWSERHITCH_TOKEN)",
+    )
+    parser.add_argument("--token-file", help="HTTP: read the bearer token from this file")
     args = parser.parse_args(argv)
+
+    token = args.token or os.environ.get("BROWSERHITCH_TOKEN")
+    if args.token_file:
+        token = Path(args.token_file).expanduser().read_text("utf-8").strip()
+    asked = args.token is not None or args.token_file or "BROWSERHITCH_TOKEN" in os.environ
+    if args.http and asked and not token:
+        # A token was asked for: an empty one must not quietly mean "no auth".
+        print(
+            "browserhitch-mcp: the token is empty; refusing to serve without auth", file=sys.stderr
+        )
+        return 2
 
     try:
         config = load_config()
@@ -485,10 +656,19 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if args.http:
-        print(f"browserhitch-mcp: serving http://{args.host}:{args.port}/mcp", file=sys.stderr)
-        build_server(close_on_disconnect=False, host=args.host, port=args.port).run(
-            transport="streamable-http"
+        server = build_server(close_on_disconnect=False, host=args.host, port=args.port)
+        auth = "bearer token required" if token else "no token (any local program can connect)"
+        print(
+            f"browserhitch-mcp: serving http://{args.host}:{args.port}/mcp ({auth})",
+            file=sys.stderr,
         )
+        if token:
+            import uvicorn
+
+            app = BearerTokenMiddleware(server.streamable_http_app(), token)
+            uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+        else:
+            server.run(transport="streamable-http")
     else:
         build_server().run()
     return 0

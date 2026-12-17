@@ -66,7 +66,7 @@ SETTLE_JS = r"""
 })
 """
 
-# (opts {id, direction, amount}) -> {target, scrolled_px, at_end} | {error}.
+# (opts {id, direction, amount, sticky}) -> {target, scrolled_px, at_end} | {error}.
 # Scrolls the scrollable container around the ref'd element (or the element itself when it
 # scrolls), else the page, by `amount` viewport-heights.
 SCROLL_JS = r"""
@@ -85,8 +85,23 @@ SCROLL_JS = r"""
     }
     return null;
   };
+  // The box a scroll used is marked, so a follow-up scroll (`sticky`) can keep scrolling it even
+  // after the element whose ref chose it was re-rendered (virtualized lists replace their rows).
+  const MARK = 'data-bh-scrollbox';
+  const findMarked = (root) => {
+    const hit = root.querySelector('[' + MARK + ']');
+    if (hit) return hit;
+    for (const e of root.querySelectorAll('*')) {
+      if (e.shadowRoot) { const h = findMarked(e.shadowRoot); if (h) return h; }
+    }
+    return null;
+  };
   let box = scrollableAncestor(el);
-  if (!el) {
+  if (!el && opts.sticky) {
+    const marked = findMarked(document);
+    if (marked && marked.isConnected && scrollable(marked)) box = marked;
+  }
+  if (!el && !box) {
     // App-style layouts (html/body overflow:hidden with an inner scrolling <main>): the window
     // can't scroll, so use the scroll container under the viewport centre, else the largest.
     const doc = document.scrollingElement || document.documentElement;
@@ -104,6 +119,9 @@ SCROLL_JS = r"""
   const sign = opts.direction === 'up' ? -1 : 1;
   const amount = Math.max(0.1, Math.min(opts.amount || 1, 10));
   if (box) {
+    const old = findMarked(document);
+    if (old && old !== box) old.removeAttribute(MARK);
+    box.setAttribute(MARK, '');
     const before = box.scrollTop;
     // `instant`: with smooth scrolling (the default in headed Chrome) the position would only
     // change over the next few hundred ms, after this function has returned.
@@ -115,6 +133,10 @@ SCROLL_JS = r"""
       ? box.scrollTop + box.clientHeight >= box.scrollHeight - 2 : box.scrollTop <= 0;
     return {target: 'element', scrolled_px: Math.round(box.scrollTop - before), at_end: atEnd};
   }
+  // Scrolling the page: drop any box mark from an earlier scroll, so a later sticky scroll
+  // doesn't wander off to that unrelated box.
+  const stale = findMarked(document);
+  if (stale) stale.removeAttribute(MARK);
   const win = el ? (el.ownerDocument.defaultView || window) : window;
   const before = win.scrollY;
   win.scrollBy({top: sign * amount * win.innerHeight * 0.8, behavior: 'instant'});
@@ -154,3 +176,150 @@ POINT_JS = POINT_JS.replace("__FIND__", DEEP_FIND_JS.strip())
 def call(fn: str, arg_js: str) -> str:
     """Expression invoking a helper with a JS-literal argument."""
     return f"({fn.strip()})({arg_js})"
+
+
+# (key, policy) -> true. Makes alert/confirm/prompt non-blocking: each is wrapped in a Proxy
+# (so Function.prototype.toString still reports native code) that logs the dialog and answers
+# from the policy (["accept"|"dismiss", promptText]) instead of opening it. State lives under a
+# per-session Symbol.for(key) that is not enumerable. Calling it again updates the policy.
+# A real dialog would block the page (and every script call) until someone dismissed it.
+DIALOG_SHIM_JS = r"""
+(key, policy) => {
+  const sym = Symbol.for(key);
+  let state = window[sym];
+  if (!state) {
+    state = {log: [], policy: ['dismiss', null]};
+    Object.defineProperty(window, sym, {value: state, enumerable: false});
+    const wrap = (name, answer) => {
+      const original = window[name];
+      if (typeof original !== 'function') return;
+      window[name] = new Proxy(original, {
+        apply(target, thisArg, args) { return answer(args[0], args[1]); },
+      });
+    };
+    const record = (type, message, handled) => {
+      state.log.push({type, message: String(message ?? '').slice(0, 500), handled});
+    };
+    wrap('alert', (m) => { record('alert', m, 'accepted'); });
+    wrap('confirm', (m) => {
+      const ok = state.policy[0] === 'accept';
+      record('confirm', m, ok ? 'accepted' : 'dismissed');
+      return ok;
+    });
+    wrap('prompt', (m, def) => {
+      const ok = state.policy[0] === 'accept';
+      record('prompt', m, ok ? 'accepted' : 'dismissed');
+      return ok ? (state.policy[1] ?? def ?? '') : null;
+    });
+  }
+  if (policy) state.policy = policy;
+  return true;
+}
+"""
+
+# (key) -> [dialogs] logged by DIALOG_SHIM_JS since the last call.
+DIALOG_DRAIN_JS = r"""
+(key) => { const s = window[Symbol.for(key)]; return s ? s.log.splice(0) : []; }
+"""
+
+
+# --- Synthetic input, for backends that act through page script (Safari via Apple Events, the
+# browser extension): no trusted events are available there, so these dispatch the event
+# sequence a real interaction produces. TYPE uses execCommand('insertText'), which fires
+# real-looking input events (works with React and contenteditable), with a value-setter fallback.
+
+SYNTH_CLICK_JS = r"""
+(el) => {
+  el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+  const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const opts = {bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0};
+  for (const t of ['pointerover', 'mouseover', 'pointerdown', 'mousedown']) {
+    el.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, opts));
+  }
+  if (el.focus) el.focus();
+  for (const t of ['pointerup', 'mouseup']) {
+    el.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, opts));
+  }
+  el.click();
+  return true;
+}
+"""
+
+SYNTH_HOVER_JS = r"""
+(el) => {
+  el.scrollIntoView({block: 'center', behavior: 'instant'});
+  const r = el.getBoundingClientRect();
+  const opts = {bubbles: true, view: window,
+    clientX: r.left + r.width / 2, clientY: r.top + r.height / 2};
+  for (const t of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'mousemove']) {
+    const bubbles = !t.endsWith('enter');
+    const Ev = t.startsWith('pointer') ? PointerEvent : MouseEvent;
+    el.dispatchEvent(new Ev(t, {...opts, bubbles}));
+  }
+  return true;
+}
+"""
+
+SYNTH_TYPE_JS = r"""
+(el, text, clear) => {
+  el.scrollIntoView({block: 'center', behavior: 'instant'});
+  el.focus();
+  if (clear) {
+    if (el.isContentEditable) { document.execCommand('selectAll'); document.execCommand('delete'); }
+    else if (el.select) { el.select(); document.execCommand('delete'); }
+  } else if (el.setSelectionRange && typeof el.value === 'string') {
+    try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) { /* email etc. */ }
+  }
+  const before = el.isContentEditable ? el.textContent : el.value;
+  if (!document.execCommand('insertText', false, text)
+      || (el.isContentEditable ? el.textContent : el.value) === before) {
+    if (!el.isContentEditable) {
+      const proto = Object.getPrototypeOf(el);
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+      setter.call(el, (clear ? '' : el.value) + text);
+    } else {
+      el.textContent = (clear ? '' : el.textContent) + text;
+    }
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+  }
+  el.dispatchEvent(new Event('change', {bubbles: true}));
+  return true;
+}
+"""
+
+SYNTH_SELECT_JS = r"""
+(el, value) => {
+  const opts = Array.from(el.options || []);
+  const opt = opts.find((o) => o.value === value) || opts.find((o) => o.label === value);
+  if (!opt) throw new Error('no option with value or label ' + JSON.stringify(value));
+  el.value = opt.value;
+  el.dispatchEvent(new Event('input', {bubbles: true}));
+  el.dispatchEvent(new Event('change', {bubbles: true}));
+  return true;
+}
+"""
+
+SYNTH_KEYS = {
+    "Enter": "Enter",
+    "Escape": "Escape",
+    "Tab": "Tab",
+    "ArrowUp": "ArrowUp",
+    "ArrowDown": "ArrowDown",
+    "ArrowLeft": "ArrowLeft",
+    "ArrowRight": "ArrowRight",
+    "Backspace": "Backspace",
+    "Space": " ",
+}
+
+SYNTH_PRESS_JS = r"""
+(key) => {
+  const el = document.activeElement || document.body;
+  const opts = {key, bubbles: true, cancelable: true};
+  const go = el.dispatchEvent(new KeyboardEvent('keydown', opts));
+  if (go && key === 'Enter' && el.form) {
+    if (el.form.requestSubmit) el.form.requestSubmit(); else el.form.submit();
+  }
+  el.dispatchEvent(new KeyboardEvent('keyup', opts));
+  return true;
+}
+"""

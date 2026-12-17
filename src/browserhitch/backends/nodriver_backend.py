@@ -19,6 +19,7 @@ import base64
 import contextlib
 import json
 import os
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -27,7 +28,15 @@ from typing import Any
 from browserhitch.backends.base import Backend
 from browserhitch.backends.playwright_launch import _ANNOTATE_JS, _DEANNOTATE_JS
 from browserhitch.capabilities import Capabilities, capabilities_for_profile
-from browserhitch.dom_js import DEEP_FIND_JS, POINT_JS, SCROLL_JS, SETTLE_JS, call
+from browserhitch.dom_js import (
+    DEEP_FIND_JS,
+    DIALOG_DRAIN_JS,
+    DIALOG_SHIM_JS,
+    POINT_JS,
+    SCROLL_JS,
+    SETTLE_JS,
+    call,
+)
 from browserhitch.models import BackendType, PageInfo, Profile, Snapshot, TabInfo
 from browserhitch.snapshot import SNAPSHOT_JS, build_snapshot, normalize_ref, ref_selector
 
@@ -133,6 +142,7 @@ class NodriverBackend(Backend):
         self._browser = await nodriver.start(**kwargs)
         tab = await self._browser.get("about:blank")
         self._register_tab(tab)
+        await self._watch_dialogs(tab)
 
     async def stop(self) -> None:
         try:
@@ -200,6 +210,7 @@ class NodriverBackend(Backend):
     # or same-origin frames (which DOM.querySelector can't reach) are located by script and
     # driven with trusted Input events at their on-screen position.
     async def click(self, ref: str) -> None:
+        await self._sync_dialog_policy()
         element = await self._element(ref)
         if element is not None:
             await element.scroll_into_view()
@@ -209,6 +220,7 @@ class NodriverBackend(Backend):
         await self._settle(self._page())
 
     async def type(self, ref: str, text: str) -> None:
+        await self._sync_dialog_policy()
         element = await self._element(ref)
         if element is not None:
             await self._click_to_focus(element)
@@ -221,6 +233,7 @@ class NodriverBackend(Backend):
         await self._settle(self._page())
 
     async def fill(self, ref: str, text: str) -> None:
+        await self._sync_dialog_policy()
         element = await self._element(ref)
         if element is not None:
             await self._click_to_focus(element)
@@ -233,15 +246,75 @@ class NodriverBackend(Backend):
             await self._page().send(self._uc.cdp.input_.insert_text(text))
         await self._settle(self._page())
 
+    async def upload(self, ref: str, paths: list[str]) -> None:
+        element = await self._element(ref)
+        if element is None:
+            raise ValueError(
+                f"ref {ref!r}: file inputs inside shadow DOM or frames can't be set on this "
+                f"backend (or the ref is stale; call snapshot())"
+            )
+        await element.send_file(*paths)
+        await self._settle(self._page())
+
+    def _shim_call(self) -> str:
+        """The dialog shim call for the current policy, under this session's hidden key."""
+        key = self.__dict__.setdefault("_dialog_key", "bh-" + secrets.token_hex(8))
+        policy = json.dumps(list(self._dialog_policy))
+        return f"({DIALOG_SHIM_JS.strip()})({json.dumps(key)}, {policy})"
+
+    async def _watch_dialogs(self, tab: Any) -> None:
+        """Make dialogs non-blocking on this tab: a shim replaces alert/confirm/prompt before
+        page scripts run, on this and every later document, with the current policy built in
+        (CDP-level dialog answering stalls the page under nodriver)."""
+        page_cdp = self._uc.cdp.page
+        registered = self.__dict__.setdefault("_shim_ids", {})
+        old = registered.pop(id(tab), None)
+        if old is not None:
+            with contextlib.suppress(Exception):
+                await tab.send(page_cdp.remove_script_to_evaluate_on_new_document(old))
+        with contextlib.suppress(Exception):
+            registered[id(tab)] = await tab.send(
+                page_cdp.add_script_to_evaluate_on_new_document(source=self._shim_call())
+            )
+        with contextlib.suppress(Exception):
+            await self._eval(tab, self._shim_call())
+        self._shim_policy = self._dialog_policy
+
+    async def _sync_dialog_policy(self) -> None:
+        """Before an action that may open a dialog: apply the current policy to the page, and to
+        the new-document shim if it changed (so it holds on pages the action loads)."""
+        if getattr(self, "_shim_policy", None) != self._dialog_policy:
+            for tab in list(self._tabs.values()):
+                await self._watch_dialogs(tab)
+        with contextlib.suppress(Exception):
+            await self._eval(self._page(), self._shim_call())
+
+    async def _collect_dialogs(self, tab: Any) -> None:
+        key = self.__dict__.setdefault("_dialog_key", "bh-" + secrets.token_hex(8))
+        with contextlib.suppress(Exception):
+            drained = await self._eval(tab, f"({DIALOG_DRAIN_JS.strip()})({json.dumps(key)})")
+            for d in drained or []:
+                self._log_dialog(d["type"], d["message"], d["handled"])
+
     async def hover(self, ref: str) -> None:
+        await self._sync_dialog_policy()
         x, y = await self._point(ref)
         await self._page().send(self._uc.cdp.input_.dispatch_mouse_event("mouseMoved", x, y))
         await self._settle(self._page())
 
     async def scroll(
-        self, ref: str | None = None, direction: str = "down", amount: float = 1.0
+        self,
+        ref: str | None = None,
+        direction: str = "down",
+        amount: float = 1.0,
+        sticky: bool = False,
     ) -> dict[str, Any]:
-        arg = {"id": normalize_ref(ref) if ref else None, "direction": direction, "amount": amount}
+        arg = {
+            "id": normalize_ref(ref) if ref else None,
+            "direction": direction,
+            "amount": amount,
+            "sticky": sticky,
+        }
         count = "document.getElementsByTagName('*').length"
         before = await self._eval(self._page(), count)
         result = await self._eval(self._page(), call(SCROLL_JS, json.dumps(arg)))
@@ -252,6 +325,7 @@ class NodriverBackend(Backend):
         return result
 
     async def press(self, keys: str) -> None:
+        await self._sync_dialog_policy()
         *mods, key = keys.split("+")
         modifiers = sum(_MODIFIERS.get(m, 0) for m in mods)
         if key in _KEYS:
@@ -282,6 +356,7 @@ class NodriverBackend(Backend):
         await self._settle(tab)
 
     async def select(self, ref: str, value: str) -> None:
+        await self._sync_dialog_policy()
         found = self._deep_find_expr(ref)
         if not await self._eval(self._page(), f"!!{found}"):
             raise ValueError(_stale(ref))
@@ -354,6 +429,7 @@ class NodriverBackend(Backend):
         browser = self._require_browser()
         tab = await browser.get(url or "about:blank", new_tab=True)
         tab_id = self._register_tab(tab)
+        await self._watch_dialogs(tab)
         await self._wait_ready(tab)
         url_now, title = await self._eval(tab, "[location.href, document.title]")
         return TabInfo(tab_id=tab_id, url=url_now, title=title, active=True)
@@ -467,6 +543,7 @@ class NodriverBackend(Backend):
                 self._eval(tab, call(SETTLE_JS, json.dumps({"quiet_ms": 300, "max_ms": max_ms}))),
                 timeout=max_ms / 1000 + 2,
             )
+        await self._collect_dialogs(tab)
 
     def _register_tab(self, tab: Any, *, activate: bool = True) -> str:
         self._tab_counter += 1
@@ -487,6 +564,7 @@ class NodriverBackend(Backend):
         for tab in live:
             if id(tab) not in known:
                 self._register_tab(tab, activate=False)
+                await self._watch_dialogs(tab)
         live_ids = set(map(id, live))
         for tab_id, tab in list(self._tabs.items()):
             if id(tab) not in live_ids:

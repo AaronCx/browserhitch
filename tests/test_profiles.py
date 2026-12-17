@@ -70,7 +70,7 @@ def test_unknown_backend(make_config: Callable[[str], Path]) -> None:
         load_config(path)
 
 
-def test_chromium_attach_requires_cdp_url(make_config: Callable[[str], Path]) -> None:
+def test_chromium_attach_requires_a_browser_or_cdp_url(make_config: Callable[[str], Path]) -> None:
     path = make_config(
         """
         [defaults]
@@ -79,7 +79,7 @@ def test_chromium_attach_requires_cdp_url(make_config: Callable[[str], Path]) ->
         backend = "chromium_attach"
         """
     )
-    with pytest.raises(ProfileError, match="requires 'cdp_url'"):
+    with pytest.raises(ProfileError, match="needs 'browser'.*or 'cdp_url'"):
         load_config(path)
 
 
@@ -267,3 +267,30 @@ def test_stealth_defaults_to_headed(make_config: Callable[[str], Path]) -> None:
     assert cfg.get("s").headless is False
     assert cfg.get("h").headless is True
     assert cfg.get("p").headless is True  # non-stealth defaults are unchanged
+
+
+def test_attach_by_browser_name(make_config: Callable[[str], Path]) -> None:
+    cfg = load_config(
+        make_config(
+            """
+            [defaults]
+            profile = "me"
+            [profiles.me]
+            backend = "chromium_attach"
+            browser = "edge"
+            """
+        )
+    )
+    assert cfg.get("me").extra["browser"] == "edge"
+    with pytest.raises(ProfileError, match="unknown browser"):
+        load_config(
+            make_config(
+                """
+                [defaults]
+                profile = "me"
+                [profiles.me]
+                backend = "chromium_attach"
+                browser = "netscape"
+                """
+            )
+        )

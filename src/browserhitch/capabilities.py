@@ -43,10 +43,12 @@ class Capabilities:
                 raise ValueError("Safari cannot run headless")
             if self.concurrent_sessions != 1:
                 raise ValueError("Safari supports a single concurrent session")
-            if self.real_session:
-                raise ValueError("safaridriver spawns a fresh session; real_session must be False")
-        if self.real_session and self.cross_engine not in {"chromium"}:
-            raise ValueError("real_session is only honest for the Chromium-family attach backend")
+        # A real session is the user's own running browser: Chromium attached over CDP, Safari
+        # driven through Apple Events, or Firefox/Zen through the bridge extension.
+        if self.real_session and self.cross_engine not in {"chromium", "safari", "firefox"}:
+            raise ValueError("real_session is only honest for the attach backends")
+        if self.real_session and not self.js_eval:
+            raise ValueError("an attach backend needs page script access")
         if self.concurrent_sessions < 1:
             raise ValueError("concurrent_sessions must be >= 1")
 
@@ -98,7 +100,10 @@ _NO_HISTORY_NAV_ENGINES = frozenset({"camoufox"})
 
 #: Actionable hint shown when a required capability is missing, keyed by capability name.
 CAPABILITY_HINTS: dict[str, str] = {
-    "real_session": "use a chromium_attach profile for logged-in sessions",
+    "real_session": (
+        "use an attach profile for logged-in sessions: chromium_attach (Chrome/Edge/Brave), "
+        "safari_attach, or extension_attach (Firefox/Zen)"
+    ),
     "stealth": (
         "use a stealth profile (engine=camoufox, camoucat, nodriver, patchright or "
         "invisible_playwright)"
@@ -161,6 +166,30 @@ def capabilities_for_profile(profile: Profile) -> Capabilities:
             annotated_screenshots=False,
             js_eval=True,
             cross_engine="safari",
+            concurrent_sessions=1,
+        )
+    elif backend is BackendType.SAFARI_ATTACH:
+        # The user's own Safari, driven through Apple Events: real cookies and logins, always a
+        # visible window, one Safari.
+        caps = Capabilities(
+            real_session=True,
+            stealth=False,
+            headless=False,
+            annotated_screenshots=False,
+            js_eval=True,
+            cross_engine="safari",
+            concurrent_sessions=1,
+        )
+    elif backend is BackendType.EXTENSION_ATTACH:
+        # The user's own Firefox/Zen through the bridge extension: real session, visible, one
+        # extension connection.
+        caps = Capabilities(
+            real_session=True,
+            stealth=False,
+            headless=False,
+            annotated_screenshots=False,
+            js_eval=True,
+            cross_engine="firefox",
             concurrent_sessions=1,
         )
     else:  # pragma: no cover - exhaustive over BackendType

@@ -76,21 +76,35 @@ def _free_port() -> int:
 
 
 @pytest.fixture(scope="session")
-def cdp_endpoint() -> Iterator[str | None]:
+def cdp_endpoint(_cdp_target: tuple[str | None, str | None]) -> str | None:
+    """The throwaway target's CDP URL, or None if it isn't available (callers skip)."""
+    return _cdp_target[0]
+
+
+@pytest.fixture(scope="session")
+def cdp_user_data_dir(_cdp_target: tuple[str | None, str | None]) -> str | None:
+    """The throwaway target's user data dir, where Chrome writes DevToolsActivePort — the same
+    discovery a user's real, running browser offers once remote debugging is switched on."""
+    return _cdp_target[1] if _cdp_target[0] else None
+
+
+@pytest.fixture(scope="session")
+def _cdp_target() -> Iterator[tuple[str | None, str | None]]:
     """A throwaway headless-chromium CDP target so the attach backend is genuinely exercised.
 
-    Yields the CDP URL, or None if chromium is unavailable / failed to come up (callers skip).
+    Yields (CDP URL, user data dir), or (None, None) if chromium is unavailable / failed to come up.
     """
     if not _CHROMIUM_EXE:
-        yield None
+        yield None, None
         return
-    port = _free_port()
     user_dir = tempfile.mkdtemp(prefix="bh-cdp-")
+    # Port 0: Chrome picks a free port and writes it to <user_dir>/DevToolsActivePort, the same
+    # file a user's real, running Chrome writes when remote debugging is switched on.
     proc = subprocess.Popen(
         [
             _CHROMIUM_EXE,
             "--headless=new",
-            f"--remote-debugging-port={port}",
+            "--remote-debugging-port=0",
             f"--user-data-dir={user_dir}",
             "--no-first-run",
             "--no-default-browser-check",
@@ -101,18 +115,21 @@ def cdp_endpoint() -> Iterator[str | None]:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    url = f"http://127.0.0.1:{port}"
+    url = None
     reachable = False
+    port_file = Path(user_dir) / "DevToolsActivePort"
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline and proc.poll() is None:
         try:
+            port = int(port_file.read_text("ascii").split()[0])
+            url = f"http://127.0.0.1:{port}"
             with urllib.request.urlopen(f"{url}/json/version", timeout=0.5):
                 reachable = True
                 break
-        except OSError:
+        except (OSError, ValueError, IndexError):
             time.sleep(0.2)
     try:
-        yield url if reachable else None
+        yield (url, user_dir) if reachable else (None, None)
     finally:
         proc.terminate()
         try:
@@ -132,3 +149,96 @@ def make_config(tmp_path: Path) -> Callable[[str], Path]:
         return path
 
     return _write
+
+
+ZEN_TEST_PORT = 8934
+ZEN_TEST_TOKEN = "browserhitch-contract-token"
+
+
+@pytest.fixture(scope="session")
+def zen_extension() -> Iterator[dict | None]:
+    """A headless Firefox-family browser (BROWSERHITCH_TEST_ZEN = its executable) running the
+    browserhitch bridge extension as a temporary add-on via web-ext, preset with a test token."""
+    import os
+    import shutil
+
+    exe = os.environ.get("BROWSERHITCH_TEST_ZEN")
+    npx = shutil.which("npx")
+    if not exe or not Path(exe).exists() or not npx:
+        yield None
+        return
+    ext = Path(tempfile.mkdtemp(prefix="bh-ext-")) / "firefox"
+    shutil.copytree(REPO_ROOT / "extension" / "firefox", ext)
+    (ext / "config.js").write_text(
+        f'var BH_CONFIG = {{ port: {ZEN_TEST_PORT}, token: "{ZEN_TEST_TOKEN}" }};\n', "utf-8"
+    )
+    proc = subprocess.Popen(
+        [
+            npx,
+            "--yes",
+            "web-ext",
+            "run",
+            "--source-dir",
+            str(ext),
+            "--firefox",
+            exe,
+            "--no-reload",
+            "--no-input",
+            "--arg=-headless",
+            "--start-url",
+            "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        yield {"port": ZEN_TEST_PORT, "token": ZEN_TEST_TOKEN, "connect_timeout": 60}
+    finally:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+        else:
+            proc.terminate()
+
+
+@pytest.fixture(scope="session")
+def safari_remote() -> Iterator[dict | None]:
+    """A Mac (BROWSERHITCH_TEST_SAFARI_SSH = user@host) for the safari_attach backend: the fixture
+    pages are copied there over SSH and served on the Mac's own localhost, since its Safari can't
+    reach this machine's 127.0.0.1."""
+    import os
+    import shutil
+
+    host = os.environ.get("BROWSERHITCH_TEST_SAFARI_SSH")
+    if not host:
+        yield None
+        return
+    win_ssh = r"C:\Windows\System32\OpenSSH"
+    ssh = os.path.join(win_ssh, "ssh.exe") if os.name == "nt" else shutil.which("ssh")
+    scp = os.path.join(win_ssh, "scp.exe") if os.name == "nt" else shutil.which("scp")
+    remote_dir = "/tmp/browserhitch-fixtures"
+    subprocess.run([ssh, "-o", "BatchMode=yes", host, f"rm -rf {remote_dir}"], check=True)
+    subprocess.run(
+        [scp, "-o", "BatchMode=yes", "-r", str(FIXTURE_APP_DIR), f"{host}:{remote_dir}"],
+        check=True,
+    )
+    port = 8999
+    server = subprocess.Popen(
+        [
+            ssh,
+            "-o",
+            "BatchMode=yes",
+            host,
+            f"cd {remote_dir} && exec python3 -m http.server {port} --bind 127.0.0.1",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    time.sleep(2)
+    try:
+        yield {"ssh_host": host, "base": f"http://127.0.0.1:{port}"}
+    finally:
+        server.terminate()
+        subprocess.run(
+            [ssh, "-o", "BatchMode=yes", host, f"pkill -f 'http.server {port}'"],
+            capture_output=True,
+        )

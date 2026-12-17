@@ -1,0 +1,25 @@
+{
+  "manifest_version": 2,
+  "name": "browserhitch bridge",
+  "version": "0.1.0",
+  "description": "Lets browserhitch (your local AI agent's browser bridge) work in your real Firefox / Zen session — only in tabs it opens itself.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "bridge@browserhitch.local",
+      "strict_min_version": "128.0"
+    }
+  },
+  "permissions": ["tabs", "webNavigation", "storage", "<all_urls>"],
+  "background": {
+    "scripts": ["config.js", "background.js"],
+    "persistent": true
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": false
+  },
+  "browser_action": {
+    "default_title": "browserhitch bridge",
+    "default_popup": "options.html"
+  }
+}
